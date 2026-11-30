@@ -68,6 +68,22 @@
 # ACMEFRAG_DELAI_SANTE=120          # s
 # ACMECHANIC_AUTO_MAJ=signaler      # oui (défaut) | signaler | non
 
+# --- Contrôle DNS en lecture seule (bibliotheque/dns ; sans réglage : sans effet) ---
+# DNS_WG_INTERFACES=(wg0)                         # interfaces WireGuard : présente + handshake récent
+# DNS_HANDSHAKE_MAX=300                           # s : âge maximal du dernier handshake
+# DNS_RESOLVEURS=("192.0.2.53:5335" "192.0.2.54") # adresse[:port] (IPv4 ou nom d'hôte ; port 53 par défaut)
+# DNS_DOMAINE_REFERENCE=example.com               # domaine que chaque résolveur doit résoudre
+# DNS_BLOCAGE_DOMAINES=(exemple.test)             # ne doivent PAS résoudre en 127.0.0.1 (filtre qui bloque)
+# DNS_BLOCAGE_RESOLVEUR=192.0.2.54                # défaut : le premier de DNS_RESOLVEURS
+# DNS_DELAI=3                                     # s : délai par sonde (1 à 60)
+# Le handshake se lit par « sudo -n wg show <interface> latest-handshakes » : règle sudoers
+# sans mot de passe limitée à cette commande, une ligne par interface (sans elle, l'étape
+# échoue proprement) ; exemple, avec le chemin donné par « command -v wg » :
+#   utilisateur ALL=(root) NOPASSWD: /usr/bin/wg show wg0 latest-handshakes
+# Plusieurs pairs : le plus récent handshake compte. Sans trafic ni PersistentKeepalive côté
+# WireGuard, un tunnel inactif garde un vieux handshake : prévoir l'un ou l'autre, sinon
+# DNS_HANDSHAKE_MAX donne un faux échec.
+
 # --- Applications Flatpak sauvegardées (bibliotheque/flatpak) ---
 # FLATPAK_SAUVEGARDES=(
 # 	"monapp:org.exemple.MonApp"

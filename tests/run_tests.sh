@@ -731,6 +731,244 @@ echo 1.0.0 >"$O/ov"
 PATH="$O:$PATH" IA_OUTILS=ollama "$ROOT/bibliotheque/outils-ia/outils-ia.sh" >/dev/null 2>&1
 check "ollama : OLLAMA_MAJ par defaut = signaler seulement" eq "$(cat "$O/ov")" "1.0.0"
 
+echo "dns : controle en lecture seule (bouchons dig, ip, sudo, wg)"
+D="$TMP/dns"; mkdir -p "$D/bin"
+CLE_FACTICE="FAKEPUBKEYfakepubkeyfakepubkeyfakepubkey123="
+cat >"$D/bin/ip" <<'EOS'
+#!/usr/bin/env bash
+echo "ip $*" >>"$FAKE_LOG"
+[ "${FAKE_IP_HANG:-non}" = oui ] && exec sleep 30
+case " ${FAKE_IFACE_ABSENTE:-} " in *" ${*: -1} "*) echo "Device does not exist." >&2; exit 1 ;; esac
+echo "5: ${*: -1}: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420"
+EOS
+cat >"$D/bin/wg" <<'EOS'
+#!/usr/bin/env bash
+echo "wg $*" >>"$FAKE_LOG"
+[ "${FAKE_WG_HANG:-non}" = oui ] && exec sleep 30
+if [ -n "${FAKE_TS_BRUT:-}" ]; then printf '%s\t%s\n' "$FAKE_KEY" "$FAKE_TS_BRUT"; exit 0; fi
+age="${FAKE_HS_AGE:-10}"
+if [ "$age" = jamais ]; then ts=0; else ts=$(( $(date +%s) - age )); fi
+printf '%s\t%s\n' "$FAKE_KEY" "$ts"
+# Second pair (cle differente) : le plus recent des pairs compte.
+[ -n "${FAKE_HS_AGE2:-}" ] && printf '%s\t%s\n' "${FAKE_KEY}PAIR2" "$(( $(date +%s) - FAKE_HS_AGE2 ))"
+exit 0
+EOS
+cat >"$D/bin/sudo" <<'EOS'
+#!/usr/bin/env bash
+echo "sudo $*" >>"$FAKE_LOG"
+[ "${FAKE_SUDO:-oui}" = oui ] || { echo "sudo: un mot de passe est requis" >&2; exit 1; }
+[ "$1" = "-n" ] || exit 99
+shift
+exec "$@"
+EOS
+# dig : meme sortie que le vrai avec +noall +comments +answer (statut de
+# l'en-tete, puis les enregistrements) ; FAKE_DIG_* : listes de « hote:port »
+# (DOWN, HANG, SERVFAIL, REFUSED, EMPTY = NOERROR sans reponse), FAKE_NX,
+# FAKE_BLOQUE (127.0.0.1) et FAKE_ZERO (0.0.0.0) : listes de noms.
+cat >"$D/bin/dig" <<'EOS'
+#!/usr/bin/env bash
+echo "dig $*" >>"$FAKE_LOG"
+srv="" port=53 name="" next=""
+for a in "$@"; do
+	if [ -n "$next" ]; then
+		case "$next" in port) port="$a" ;; nom) name="$a" ;; esac
+		next=""; continue
+	fi
+	case "$a" in
+	@*) srv="${a#@}" ;;
+	-p) next=port ;;
+	-q) next=nom ;;
+	-t) next=type ;;
+	esac
+done
+ep="$srv:$port"
+entete() { printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 4242\n;; flags: qr rd ra; QUERY: 1, ANSWER: %s, AUTHORITY: 0, ADDITIONAL: 1\n\n' "$1" "$2"; }
+case " ${FAKE_DIG_HANG:-} " in *" $ep "*) exec sleep 30 ;; esac
+case " ${FAKE_DIG_DOWN:-} " in *" $ep "*) echo ";; communications error to $ep: timed out"; exit 9 ;; esac
+case " ${FAKE_DIG_SERVFAIL:-} " in *" $ep "*) entete SERVFAIL 0; exit 0 ;; esac
+case " ${FAKE_DIG_REFUSED:-} " in *" $ep "*) entete REFUSED 0; exit 0 ;; esac
+case " ${FAKE_DIG_EMPTY:-} " in *" $ep "*) entete NOERROR 0; exit 0 ;; esac
+case " ${FAKE_NX:-} " in *" $name "*) entete NXDOMAIN 0; exit 0 ;; esac
+entete NOERROR 2
+case " ${FAKE_BLOQUE:-} " in *" $name "*) echo "$name. 300 IN A 127.0.0.1"; exit 0 ;; esac
+case " ${FAKE_ZERO:-} " in *" $name "*) echo "$name. 300 IN A 0.0.0.0"; exit 0 ;; esac
+echo "$name. 300 IN CNAME cible.example."
+echo "cible.example. 300 IN A 198.51.100.7"
+EOS
+chmod +x "$D/bin"/*
+LOGDNS="$LOG_DIR/dns.log"
+# lancer_dns "<reglages de local.conf>" [VAR=val...] : OUT, RC, journal et appels.
+lancer_dns() {
+	local reglages="$1"; shift
+	printf '%s\n' "$reglages" >"$D/conf"
+	: >"$D/calls.log"; rm -f "$LOGDNS"
+	OUT="$(env PATH="$D/bin:$PATH" ACMECHANIC_CONF_SYSTEME="$D/conf" FAKE_LOG="$D/calls.log" \
+		FAKE_KEY="$CLE_FACTICE" "$@" "$ROOT/bibliotheque/dns/dns.sh" 2>&1)"
+	RC=$?
+	JOURNAL="$(cat "$LOGDNS" 2>/dev/null)"
+}
+dans_journal() { grep -qF -- "$1" <<<"$JOURNAL"; }
+appels() { grep -c -- "$1" "$D/calls.log"; }
+BASE_DNS='DNS_DELAI=1; DNS_WG_INTERFACES=(wg0); DNS_RESOLVEURS=("192.0.2.53:5335" "192.0.2.54"); DNS_BLOCAGE_DOMAINES=(bloque.example)'
+
+lancer_dns ''
+check "dns : sans reglage, code 0" eq "$RC" "0"
+check "dns : sans reglage, message clair" dans_journal "aucun reglage"
+check "dns : sans reglage, rien n'est lance" eq "$(wc -l <"$D/calls.log")" "0"
+# Une chaine vide dans un tableau est ignoree, sans echec.
+lancer_dns 'DNS_WG_INTERFACES=(""); DNS_RESOLVEURS=(""); DNS_BLOCAGE_DOMAINES=("")'
+check "dns : chaines vides ignorees, comme sans reglage" eq "$RC/$(wc -l <"$D/calls.log")" "0/0"
+check "dns : chaines vides ignorees, message clair" dans_journal "aucun reglage"
+lancer_dns 'DNS_DELAI=1; DNS_WG_INTERFACES=("" wg0); DNS_RESOLVEURS=("" 192.0.2.53); DNS_BLOCAGE_DOMAINES=("" bloque.example)'
+check "dns : chaines vides ignorees entre de vraies valeurs" eq "$RC/$(appels '^ip')/$(appels '^dig')" "0/1/2"
+
+lancer_dns "$BASE_DNS"
+check "dns : tout va bien, code 0" eq "$RC" "0"
+check "dns : tout va bien, tunnel actif dit" dans_journal "tunnel wg0 actif"
+check "dns : dig : -r en premier, puis -q <nom>" eq "$(grep -c '^dig -r -q [^ ]* @' "$D/calls.log")/$(appels '^dig')" "3/3"
+check "dns : adresse sans port : 53 par defaut" eq "$(appels '^dig -r -q example.com @192.0.2.54 -p 53 ')" "1"
+check "dns : domaine de reference par defaut" grep -q '^dig -r -q example.com @192.0.2.53 -p 5335 ' "$D/calls.log"
+check "dns : aucune cle WireGuard affichee ni journalisee" not grep -qF "FAKEPUBKEY" <<<"$OUT$JOURNAL"
+check "dns : sudo seulement -n wg show <iface> latest-handshakes" \
+	eq "$(grep '^sudo' "$D/calls.log" | sort -u)" "sudo -n wg show wg0 latest-handshakes"
+check "dns : wg seulement en lecture (show)" eq "$(grep '^wg' "$D/calls.log" | grep -vc '^wg show ')" "0"
+check "dns : seuls dig, ip, sudo, wg sont appeles" \
+	eq "$(awk '{print $1}' "$D/calls.log" | sort -u | tr '\n' ' ')" "dig ip sudo wg "
+
+lancer_dns "$BASE_DNS; DNS_DOMAINE_REFERENCE=ref.example"
+check "dns : domaine de reference regle" grep -q '^dig -r -q ref.example @192.0.2.54 -p 53 ' "$D/calls.log"
+
+lancer_dns "$BASE_DNS" FAKE_IFACE_ABSENTE=wg0
+check "dns : interface absente, etape en echec" not test "$RC" -eq 0
+check "dns : interface absente, message" dans_journal "tunnel wg0 : interface absente"
+check "dns : interface absente, pas de sudo" eq "$(appels '^sudo')" "0"
+lancer_dns "$BASE_DNS" FAKE_IP_HANG=oui
+check "dns : ip bloque : delai, pas interface absente" eq "$(dans_journal "en verifiant l'interface" && echo delai)/$(dans_journal "interface absente" && echo absente)" "delai/"
+
+lancer_dns "$BASE_DNS" FAKE_HS_AGE=900
+check "dns : handshake trop ancien, echec" not test "$RC" -eq 0
+check "dns : handshake trop ancien, age dit (900 s, a la seconde pres)" dans_journal "dernier handshake il y a 90"
+lancer_dns "$BASE_DNS; DNS_HANDSHAKE_MAX=1000" FAKE_HS_AGE=900
+check "dns : DNS_HANDSHAKE_MAX releve, handshake accepte" eq "$RC" "0"
+lancer_dns "$BASE_DNS" FAKE_HS_AGE=jamais
+check "dns : aucun handshake, echec" dans_journal "aucun handshake enregistre"
+# Horodatage du futur : petite derive tolere (5 s), au-dela echec.
+lancer_dns "$BASE_DNS" FAKE_HS_AGE=-3
+check "dns : handshake 3 s dans le futur : derive toleree" eq "$RC" "0"
+lancer_dns "$BASE_DNS" FAKE_HS_AGE=-60
+check "dns : handshake dans le futur : echec" not test "$RC" -eq 0
+check "dns : handshake dans le futur : horloge a verifier" dans_journal "handshake date du futur"
+check "dns : handshake dans le futur : message horloge" dans_journal "horloge a verifier"
+# Horodatage a plus de 10 chiffres : ignore.
+lancer_dns "$BASE_DNS" FAKE_TS_BRUT=99999999999
+check "dns : horodatage de 11 chiffres ignore" dans_journal "aucun handshake enregistre"
+# Plusieurs pairs : le plus recent compte, dans les deux ordres.
+lancer_dns "$BASE_DNS" FAKE_HS_AGE=900 FAKE_HS_AGE2=10
+check "dns : deux pairs, le plus recent (second) compte" eq "$RC" "0"
+lancer_dns "$BASE_DNS" FAKE_HS_AGE=10 FAKE_HS_AGE2=900
+check "dns : deux pairs, le plus recent (premier) compte" eq "$RC" "0"
+lancer_dns "$BASE_DNS" FAKE_HS_AGE=900 FAKE_HS_AGE2=800
+check "dns : deux pairs anciens : echec, age du plus recent (800 s)" dans_journal "dernier handshake il y a 80"
+check "dns : deux pairs : aucune cle affichee ni journalisee" not grep -qF "FAKEPUBKEY" <<<"$OUT$JOURNAL"
+
+lancer_dns "$BASE_DNS" FAKE_SUDO=non
+check "dns : sudo sans mot de passe indisponible, echec propre" dans_journal "sudo -n indisponible"
+check "dns : sudo indisponible, code non nul" not test "$RC" -eq 0
+check "dns : sudo indisponible, les autres controles tournent" eq "$(appels '^dig')" "3"
+
+lancer_dns "$BASE_DNS" FAKE_WG_HANG=oui
+check "dns : wg bloque, coupe par le delai, echec" dans_journal "delai depasse"
+
+lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=192.0.2.54" FAKE_DIG_DOWN="192.0.2.53:5335"
+check "dns : resolveur muet, echec nomme" dans_journal "resolveur 192.0.2.53:5335 : pas de reponse pour example.com"
+check "dns : resolveur muet, code 1" eq "$RC" "1"
+lancer_dns "$BASE_DNS" FAKE_DIG_DOWN="192.0.2.53:5335"
+check "dns : resolveur muet aussi resolveur de blocage : blocage non verifiable, 2 echecs" eq "$RC" "2"
+lancer_dns "$BASE_DNS" FAKE_DIG_EMPTY="192.0.2.54:53"
+check "dns : resolveur qui repond vide, echec" dans_journal "resolveur 192.0.2.54:53 : pas de reponse"
+lancer_dns "$BASE_DNS" FAKE_DIG_HANG="192.0.2.53:5335"
+check "dns : dig bloque, coupe par le delai, echec nomme" dans_journal "resolveur 192.0.2.53:5335 : pas de reponse"
+# Un resolveur qui repond SERVFAIL ou REFUSED ne repond pas ; un domaine de
+# reference NXDOMAIN ou ne rendant que 127.0.0.1 / 0.0.0.0 non plus.
+for st in SERVFAIL REFUSED; do
+	lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=192.0.2.54" FAKE_DIG_$st="192.0.2.53:5335"
+	check "dns : resolveur $st, echec avec le statut" dans_journal "resolveur 192.0.2.53:5335 : pas de reponse pour example.com (statut $st"
+	check "dns : resolveur $st, un seul echec" eq "$RC" "1"
+done
+lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=192.0.2.54" FAKE_NX=example.com
+check "dns : domaine de reference NXDOMAIN, echec" eq "$RC" "2"
+lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=192.0.2.54" FAKE_BLOQUE=example.com
+check "dns : reference resolue en 127.0.0.1 seulement, echec" eq "$RC" "2"
+lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=192.0.2.54" FAKE_ZERO=example.com
+check "dns : reference resolue en 0.0.0.0 seulement, echec" eq "$RC" "2"
+
+lancer_dns "$BASE_DNS" FAKE_BLOQUE=bloque.example
+check "dns : domaine resolu en 127.0.0.1, echec" dans_journal "bloque.example resout en 127.0.0.1"
+check "dns : domaine resolu en 127.0.0.1, code 1" eq "$RC" "1"
+lancer_dns "$BASE_DNS" FAKE_NX=bloque.example
+check "dns : NXDOMAIN est une reponse, pas un blocage" eq "$RC" "0"
+check "dns : blocage interroge le premier resolveur par defaut" grep -q '^dig -r -q bloque.example @192.0.2.53 -p 5335 ' "$D/calls.log"
+# SERVFAIL / REFUSED / panne du resolveur de blocage : verification impossible.
+for st in SERVFAIL REFUSED; do
+	lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=192.0.2.55" FAKE_DIG_$st="192.0.2.55:53"
+	check "dns : blocage, resolveur $st : verification impossible" dans_journal "bloque.example : verification impossible (resolveur 192.0.2.55:53 : statut $st"
+	check "dns : blocage, resolveur $st : echec" eq "$RC" "1"
+done
+lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=192.0.2.55" FAKE_DIG_DOWN="192.0.2.55:53"
+check "dns : blocage, resolveur en panne : verification impossible" dans_journal "bloque.example : verification impossible (resolveur 192.0.2.55:53 : statut aucun)"
+lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=192.0.2.54" FAKE_BLOQUE=bloque.example
+check "dns : DNS_BLOCAGE_RESOLVEUR choisi" grep -q '^dig -r -q bloque.example @192.0.2.54 -p 53 ' "$D/calls.log"
+lancer_dns 'DNS_DELAI=1; DNS_BLOCAGE_DOMAINES=(bloque.example)'
+check "dns : blocage sans resolveur, ignore avec raison" dans_journal "aucun resolveur"
+check "dns : blocage sans resolveur, code 0" eq "$RC" "0"
+
+lancer_dns "$BASE_DNS" FAKE_IFACE_ABSENTE=wg0 FAKE_DIG_DOWN="192.0.2.53:5335" FAKE_BLOQUE=bloque.example
+check "dns : trois pannes, code 3" eq "$RC" "3"
+
+# Reglages invalides : refus avant usage (aucune commande lancee pour la
+# valeur refusee), jamais d'evaluation, valeur citee avec printf %q.
+rm -f "$D/pwned"
+lancer_dns "DNS_DELAI=1; DNS_WG_INTERFACES=('wg0;touch $D/pwned' '\$(touch $D/pwned)' '-x' 'interface-trop-longue-16')"
+check "dns : interface invalide, echec" not test "$RC" -eq 0
+check "dns : interface invalide, reglage nomme" dans_journal "reglage invalide : DNS_WG_INTERFACES"
+check "dns : interface invalide, rien lance ni evalue" eq "$(wc -l <"$D/calls.log")/$(test -e "$D/pwned" && echo pwned)" "0/"
+check "dns : 4 interfaces invalides, 4 echecs" eq "$RC" "4"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=("a b" "192.0.2.1:99999" "192.0.2.1:0" "999.1.1.1" "-oDirect" "host:80:90" "é.example")'
+check "dns : resolveurs invalides, tous refus, rien lance" eq "$RC/$(wc -l <"$D/calls.log")" "7/0"
+check "dns : resolveur invalide, reglage nomme" dans_journal "reglage invalide : DNS_RESOLVEURS"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.1 resolveur.example:5353 resolveur.example)'
+check "dns : resolveurs valides (IPv4, nom d'hote, port)" eq "$RC" "0"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.1); DNS_DOMAINE_REFERENCE="a b"'
+check "dns : domaine de reference invalide, refuse, rien lance" eq "$RC/$(appels '^dig')" "1/0"
+check "dns : domaine de reference invalide, reglage nomme" dans_journal "reglage invalide : DNS_DOMAINE_REFERENCE"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.1); DNS_BLOCAGE_DOMAINES=("-x.example" "a_b.example" "x..example")'
+check "dns : domaines de blocage invalides, refuses" eq "$RC" "3"
+check "dns : domaine de blocage invalide, reglage nomme" dans_journal "reglage invalide : DNS_BLOCAGE_DOMAINES"
+# DNS_BLOCAGE_RESOLVEUR invalide : validation avec les reglages uniques,
+# arret en echec, rien lance.
+lancer_dns "$BASE_DNS; DNS_BLOCAGE_RESOLVEUR=\"a b\""
+check "dns : resolveur de blocage invalide, arret en echec, rien lance" eq "$RC/$(wc -l <"$D/calls.log")" "1/0"
+check "dns : resolveur de blocage invalide, reglage nomme" dans_journal "reglage invalide : DNS_BLOCAGE_RESOLVEUR"
+check "dns : resolveur de blocage invalide, pas de message trompeur" not dans_journal "aucun resolveur"
+for v in 'DNS_DELAI=0' 'DNS_DELAI=abc' 'DNS_DELAI=61' 'DNS_HANDSHAKE_MAX=-5' 'DNS_HANDSHAKE_MAX=1e3'; do
+	lancer_dns "DNS_RESOLVEURS=(192.0.2.1); DNS_DELAI=1; $v"
+	check "dns : $v refuse, rien lance" eq "$RC/$(wc -l <"$D/calls.log")" "1/0"
+	check "dns : $v refuse, reglage nomme" dans_journal "reglage invalide : ${v%%=*}"
+done
+lancer_dns 'DNS_RESOLVEURS=(192.0.2.1); DNS_DELAI=60'
+check "dns : DNS_DELAI=60 accepte" eq "$RC" "0"
+# Plages de caracteres : jamais selon la locale (accent refuse sous fr_FR.UTF-8).
+if locale -a 2>/dev/null | grep -qix 'fr_FR.utf-\?8'; then
+	lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=("é.example")' LC_ALL=fr_FR.UTF-8
+	check "dns : accent refuse (resolveur) sous fr_FR.UTF-8" eq "$RC/$(wc -l <"$D/calls.log")" "1/0"
+	lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.1); DNS_DOMAINE_REFERENCE="é.example"' LC_ALL=fr_FR.UTF-8
+	check "dns : accent refuse (domaine de reference) sous fr_FR.UTF-8" eq "$RC/$(wc -l <"$D/calls.log")" "1/0"
+	lancer_dns 'DNS_DELAI=1; DNS_WG_INTERFACES=("é")' LC_ALL=fr_FR.UTF-8
+	check "dns : accent refuse (interface) sous fr_FR.UTF-8" eq "$RC/$(wc -l <"$D/calls.log")" "1/0"
+fi
+lancer_dns "$BASE_DNS; DNS_RESOLVEURS=(192.0.2.53 \"x y\")"
+check "dns : un reglage invalide n'empeche pas les autres controles" eq "$RC/$(appels '^ip')" "1/1"
+
 echo "session-graphique (depot git + correctifs)"
 N="$TMP/nwg"; mkdir -p "$N"
 nouveau_depot demo-outil

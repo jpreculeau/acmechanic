@@ -51,7 +51,7 @@ acmechanic --liste                      # vérifier la détection
 sudo ln -s ~/acmechanic/acmechanic.sh /usr/local/bin/acmechanic
 ```
 
-**Dépendances** : `bash` ≥ 5, `docker` + plugin `compose`, `curl`, `tar`, `flock`, `timeout` (coreutils). Optionnel : `nala`, `flatpak`, `systemd-run` (bridage), `fuser` (paquet `psmisc` : nomme le processus qui tient un verrou), `jq` (réponses de l'API qBittorrent : liens cross-seed orphelins), une [Nerd Font](https://www.nerdfonts.com/) pour les icônes.
+**Dépendances** : `bash` ≥ 5, `docker` + plugin `compose`, `curl`, `tar`, `flock`, `timeout` (coreutils). Optionnel : `nala`, `flatpak`, `systemd-run` (bridage), `fuser` (paquet `psmisc` : nomme le processus qui tient un verrou), `jq` (réponses de l'API qBittorrent : liens cross-seed orphelins), `dig` (paquet `dnsutils` ou `bind9-dnsutils`), `ip` (`iproute2`) et `wg` (`wireguard-tools`, lancé par `sudo -n`) : service `dns`, une [Nerd Font](https://www.nerdfonts.com/) pour les icônes.
 
 Pour les mises à jour système, `sudo` doit être utilisable sans mot de passe (`sudo -v` avant de lancer, ou règle `sudoers` dédiée) ; sinon ces étapes sont simplement **ignorées**.
 
@@ -92,7 +92,7 @@ Le code de sortie est le **nombre d'étapes en échec** (0 = tout va bien) : pra
 
 ### 📚 Bibliothèque et services maison
 
-La [bibliothèque](bibliotheque/README.md) fournit une vingtaine de services prêts à l'emploi : services Docker (Jellyfin, Plex, *arr, Syncthing, Vaultwarden, Forgejo, Open WebUI…) avec leur `docker-compose.yml` modèle, et maintenance de la machine (dépôts git, outils d'IA, micrologiciel, nettoyage, AcmeFrag, Flatpak). On les active par un lien dans `services/`, et on les règle dans `local.conf` selon une convention unique : `<NOM>_PROJET`, `<NOM>_DONNEES`, `<NOM>_URL`, `<NOM>_CANAL`.
+La [bibliothèque](bibliotheque/README.md) fournit une vingtaine de services prêts à l'emploi : services Docker (Jellyfin, Plex, *arr, Syncthing, Vaultwarden, Forgejo, Open WebUI…) avec leur `docker-compose.yml` modèle, et maintenance de la machine (dépôts git, outils d'IA, micrologiciel, nettoyage, AcmeFrag, Flatpak, contrôle DNS). On les active par un lien dans `services/`, et on les règle dans `local.conf` selon une convention unique : `<NOM>_PROJET`, `<NOM>_DONNEES`, `<NOM>_URL`, `<NOM>_CANAL`.
 
 Un service maison est un script `services/<nom>/<nom>.sh`, exécutable, qui source `lib/service.sh` (ou `lib/common.sh`). Le plus simple : partir de [`bibliotheque/_modele`](bibliotheque/_modele/). Briques disponibles : `docker_standard`, `point_attention "message" "commande" "pourquoi" "attendu"`, `run_etape "libellé" <délai> cmd...`, `ignorer_etape`, `noter_bilan "libellé" "info"` (une ligne `INFO` dans le bilan, sans compter comme une étape), `log`/`ok`/`warn`/`err`, `enregistrer_version`, `creer_sauvegarde`, `espace_reel <chemins...>` (Kio ; un inode à plusieurs noms — liens physiques — compte une fois : tout calcul d'espace passe par elle), `meme_fs <chemin1> <chemin2>`.
 
@@ -140,6 +140,13 @@ Ne modifiez pas `config.sh` : surchargez ses variables dans **`local.conf`** (ig
 | `CROSS_SEED_LIENS` | `oui` | `cross-seed` : contrôle des liens physiques au démarrage (`non` = ignoré) |
 | `NETTOYAGE_XSEED` | `oui` | `nettoyage` : proposition (jamais automatique) de retrait des liens cross-seed orphelins (`non` = ignoré) |
 | `CLAUDE_REPRISE_ATTENTE` | `30` | `outils-ia` : attente (s) avant le second et dernier essai d'un `claude update` en échec (registre npm parfois injoignable) |
+| `DNS_WG_INTERFACES` | `()` | `dns` : interfaces WireGuard à surveiller (présente, handshake récent, lu par `sudo -n wg show <interface> latest-handshakes`) ; rien n'est contrôlé si tout est vide |
+| `DNS_HANDSHAKE_MAX` | `300` | `dns` : âge maximal (s) du dernier handshake ; plusieurs pairs : le plus récent compte. Sans trafic ni `PersistentKeepalive` côté WireGuard, un tunnel inactif garde un vieux handshake : prévoir l'un ou l'autre, sinon faux échec. Sudoers (exemple générique, chemin donné par `command -v wg`) : `utilisateur ALL=(root) NOPASSWD: /usr/bin/wg show wg0 latest-handshakes`, une ligne par interface, sans élargir |
+| `DNS_RESOLVEURS` | `()` | `dns` : résolveurs `adresse[:port]` (IPv4 ou nom d'hôte, port 53 par défaut) qui doivent répondre |
+| `DNS_DOMAINE_REFERENCE` | `example.com` | `dns` : domaine que chaque résolveur doit résoudre |
+| `DNS_BLOCAGE_DOMAINES` | `()` | `dns` : domaines qui ne doivent pas résoudre en `127.0.0.1` (détection de blocage) |
+| `DNS_BLOCAGE_RESOLVEUR` | premier de `DNS_RESOLVEURS` | `dns` : résolveur interrogé pour ces domaines |
+| `DNS_DELAI` | `3` | `dns` : délai (s) par sonde, de 1 à 60 |
 | `FLATPAK_SAUVEGARDES` | `()` | `nom:identifiant.flatpak` à sauvegarder |
 | `SERVICES_CONNUS` + `config_service()` | vides | Services restaurables par `restore.sh` |
 
