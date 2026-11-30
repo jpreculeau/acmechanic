@@ -9,7 +9,9 @@
 #      horloge a verifier.
 #   2. Resolveurs (DNS_RESOLVEURS) : chacun repond NOERROR pour
 #      DNS_DOMAINE_REFERENCE avec au moins une IPv4 (127.0.0.1 et 0.0.0.0
-#      ne comptent pas).
+#      ne comptent pas). Un resolveur peut etre en IPv6 (2001:db8::53 ou
+#      [2001:db8::53]:5335, sans zone « % » ni IPv4 embarquee) ; la question
+#      reste de type A.
 #   3. Blocage (DNS_BLOCAGE_DOMAINES) : aucun de ces domaines ne doit se
 #      resoudre en 127.0.0.1 (reponse typique d'un filtre qui bloque) pour
 #      le resolveur DNS_BLOCAGE_RESOLVEUR. NOERROR et NXDOMAIN sont des
@@ -41,8 +43,9 @@ source "${ACMECHANIC_HOME}/lib/service.sh"
 # Interfaces WireGuard a surveiller, ex. DNS_WG_INTERFACES=(wg0)
 if [[ -z "${DNS_WG_INTERFACES+x}" ]]; then DNS_WG_INTERFACES=(); fi
 : "${DNS_HANDSHAKE_MAX:=300}"          # age maximal du handshake (s)
-# Resolveurs a interroger, « adresse[:port] » (IPv4 ou nom d'hote ; port 53
-# par defaut), ex. DNS_RESOLVEURS=(192.0.2.53:5335 192.0.2.54)
+# Resolveurs a interroger : « adresse[:port] » (IPv4 ou nom d'hote ; port 53
+# par defaut) ou IPv6, nue (port 53) ou « [adresse]:port », ex.
+# DNS_RESOLVEURS=(192.0.2.53:5335 192.0.2.54 2001:db8::53 "[2001:db8::54]:5335")
 if [[ -z "${DNS_RESOLVEURS+x}" ]]; then DNS_RESOLVEURS=(); fi
 : "${DNS_DOMAINE_REFERENCE:=example.com}"   # domaine qui doit se resoudre
 # Domaines qui ne doivent PAS se resoudre en 127.0.0.1, ex. (exemple.test)
@@ -105,15 +108,56 @@ ipv4_valide() {
 	done
 }
 
-# resolveur_normalise <adresse[:port]> : affiche « hote:port » (53 par
-# defaut) ; code 1 si le format est refuse. Un hote fait de chiffres et de
-# points doit etre une IPv4 valide ; il ne commence jamais par « - ».
+# ipv6_valide <v> : IPv6 en notation texte, sans zone (« % ») ni crochets ni
+# IPv4 embarquee (« ::ffff:192.0.2.1 » est refusee : un resolveur s'ecrit en
+# hexadecimal pur). Groupes de 1 a 4 chiffres hexadecimaux ; un seul « :: »,
+# qui remplace au moins un groupe ; au plus 8 groupes. Bash pur, sans eval.
+ipv6_valide() {
+	local LC_ALL=C v="$1" h='[0-9A-Fa-f]{1,4}' re liste gauche droite t n
+	[ "${#v}" -le 39 ] && [[ "$v" =~ ^[0-9A-Fa-f:]+$ ]] || return 1
+	[[ "$v" == *:::* ]] && return 1
+	if [[ "$v" == *::* ]]; then
+		gauche="${v%%::*}" droite="${v#*::}"
+		[[ "$droite" == *::* ]] && return 1
+		re="^($h(:$h){0,6})?$"
+		[[ "$gauche" =~ $re ]] && [[ "$droite" =~ $re ]] || return 1
+		n=0
+		for liste in "$gauche" "$droite"; do
+			[ -n "$liste" ] || continue
+			t="${liste//[^:]/}"
+			n=$((n + ${#t} + 1))
+		done
+		[ "$n" -le 7 ]
+	else
+		re="^$h(:$h){7}$"
+		[[ "$v" =~ $re ]]
+	fi
+}
+
+# resolveur_normalise <resolveur> : affiche « hote:port » (53 par defaut) ;
+# « [ipv6]:port » pour une IPv6 ; code 1 si le format est refuse. Formes :
+# IPv4 ou nom d'hote avec port facultatif ; IPv6 nue (port 53) ou entre
+# crochets avec port facultatif. Un hote fait de chiffres et de points doit
+# etre une IPv4 valide ; il ne commence jamais par « - ». Une chaine a deux
+# « : » ou plus ne peut etre qu'une IPv6 nue (jamais « adresse:port » ambigu).
 resolveur_normalise() {
-	local LC_ALL=C hote port="53"
-	[[ "$1" =~ ^[^:]+(:[0-9]{1,5})?$ ]] || return 1
-	hote="${1%%:*}"
-	[[ "$1" == *:* ]] && port="${1##*:}"
+	local LC_ALL=C hote port="53" v6="" re6='^\[([0-9A-Fa-f:]+)\](:([0-9]{1,5}))?$'
+	if [[ "$1" =~ $re6 ]]; then
+		hote="${BASH_REMATCH[1]}" v6=oui
+		[ -z "${BASH_REMATCH[3]}" ] || port="${BASH_REMATCH[3]}"
+	elif [[ "$1" == *:*:* ]]; then
+		hote="$1" v6=oui
+	else
+		[[ "$1" =~ ^[^:]+(:[0-9]{1,5})?$ ]] || return 1
+		hote="${1%%:*}"
+		[[ "$1" == *:* ]] && port="${1##*:}"
+	fi
 	[ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ] || return 1
+	if [ -n "$v6" ]; then
+		ipv6_valide "$hote" || return 1
+		printf '[%s]:%s\n' "$hote" "$((10#$port))"
+		return
+	fi
 	if [[ "$hote" =~ ^[0-9.]+$ ]]; then
 		ipv4_valide "$hote" || return 1
 	else
@@ -124,7 +168,7 @@ resolveur_normalise() {
 
 # Reglages uniques (dont DNS_BLOCAGE_RESOLVEUR) : un seul invalide fausserait
 # les controles, donc arret en echec, sans rien lancer.
-FORMAT_RESOLVEUR="adresse[:port] (IPv4 ou nom d'hote, port de 1 a 65535)"
+FORMAT_RESOLVEUR="adresse[:port] (IPv4 ou nom d'hote), IPv6 ou [adresse]:port (IPv6 sans zone ni IPv4 embarquee) ; port de 1 a 65535"
 RESOLVEUR_BLOCAGE=""
 delai_valide "$DNS_DELAI" || refuser DNS_DELAI "$DNS_DELAI" "entier de 1 a 60 (secondes)"
 entier_valide "$DNS_HANDSHAKE_MAX" ||
@@ -164,17 +208,20 @@ fi
 # Elles tournent dans le sous-shell de run_etape (delai) : le journal dit la
 # cause, le code de retour fait l'echec de l'etape.
 
-# sonde <hote:port> <nom> : interroge le type A et pose STATUT (statut de
-# l'en-tete) et ADRESSES (IPv4 des enregistrements A). Code 0 pour NOERROR et
+# sonde <hote:port|[ipv6]:port> <nom> : interroge le type A et pose STATUT
+# (statut de l'en-tete) et ADRESSES (IPv4 des enregistrements A). Code 0 pour NOERROR et
 # NXDOMAIN, qui sont des reponses ; 1 sinon (SERVFAIL, REFUSED, aucune
 # reponse...). Un « dig +short » rendrait 0 et vide dans tous ces cas.
 # -r en premier : jamais le ~/.digrc de l'utilisateur ; delai de dig borne
 # en plus par timeout.
 sonde() {
-	local ep="$1" nom="$2" sortie rc LC_ALL=C classe type adr
+	local ep="$1" nom="$2" sortie rc LC_ALL=C classe type adr hote
 	local re='status: ([A-Z]+)'
 	STATUT="" ADRESSES=()
-	sortie="$(timeout -k 1 $((DNS_DELAI + 1)) dig -r -q "$nom" "@${ep%:*}" -p "${ep##*:}" \
+	# « [ipv6]:port » : l'hote est ce qui est entre les crochets (dig prend
+	# l'IPv6 sans crochets) ; sinon « hote:port ».
+	if [[ "$ep" == \[*\]:* ]]; then hote="${ep#\[}"; hote="${hote%\]:*}"; else hote="${ep%:*}"; fi
+	sortie="$(timeout -k 1 $((DNS_DELAI + 1)) dig -r -q "$nom" "@${hote}" -p "${ep##*:}" \
 		+time="$DNS_DELAI" +tries=1 +noall +comments +answer -t A 2>/dev/null </dev/null)"
 	rc=$?
 	[ "$rc" -eq 0 ] || return 1

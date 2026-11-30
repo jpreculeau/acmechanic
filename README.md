@@ -142,10 +142,10 @@ Ne modifiez pas `config.sh` : surchargez ses variables dans **`local.conf`** (ig
 | `CLAUDE_REPRISE_ATTENTE` | `30` | `outils-ia` : attente (s) avant le second et dernier essai d'un `claude update` en échec (registre npm parfois injoignable) |
 | `DNS_WG_INTERFACES` | `()` | `dns` : interfaces WireGuard à surveiller (présente, handshake récent, lu par `sudo -n wg show <interface> latest-handshakes`) ; rien n'est contrôlé si tout est vide |
 | `DNS_HANDSHAKE_MAX` | `300` | `dns` : âge maximal (s) du dernier handshake ; plusieurs pairs : le plus récent compte. Sans trafic ni `PersistentKeepalive` côté WireGuard, un tunnel inactif garde un vieux handshake : prévoir l'un ou l'autre, sinon faux échec. Sudoers (exemple générique, chemin donné par `command -v wg`) : `utilisateur ALL=(root) NOPASSWD: /usr/bin/wg show wg0 latest-handshakes`, une ligne par interface, sans élargir |
-| `DNS_RESOLVEURS` | `()` | `dns` : résolveurs `adresse[:port]` (IPv4 ou nom d'hôte, port 53 par défaut) qui doivent répondre |
+| `DNS_RESOLVEURS` | `()` | `dns` : résolveurs qui doivent répondre : `adresse[:port]` (IPv4 ou nom d'hôte, port 53 par défaut) ou IPv6, nue (`2001:db8::53`, port 53) ou entre crochets (`[2001:db8::53]:5335`, port facultatif ; avec un port, les crochets sont obligatoires : sans eux, `:5335` est lu comme un groupe de l'adresse) ; sans zone `%` ni IPv4 embarquée ; la question reste de type A |
 | `DNS_DOMAINE_REFERENCE` | `example.com` | `dns` : domaine que chaque résolveur doit résoudre |
 | `DNS_BLOCAGE_DOMAINES` | `()` | `dns` : domaines qui ne doivent pas résoudre en `127.0.0.1` (détection de blocage) |
-| `DNS_BLOCAGE_RESOLVEUR` | premier de `DNS_RESOLVEURS` | `dns` : résolveur interrogé pour ces domaines |
+| `DNS_BLOCAGE_RESOLVEUR` | premier de `DNS_RESOLVEURS` | `dns` : résolveur interrogé pour ces domaines (mêmes formes que `DNS_RESOLVEURS`, IPv6 comprise) |
 | `DNS_DELAI` | `3` | `dns` : délai (s) par sonde, de 1 à 60 |
 | `FLATPAK_SAUVEGARDES` | `()` | `nom:identifiant.flatpak` à sauvegarder |
 | `SERVICES_CONNUS` + `config_service()` | vides | Services restaurables par `restore.sh` |

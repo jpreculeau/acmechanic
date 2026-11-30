@@ -763,7 +763,7 @@ exec "$@"
 EOS
 # dig : meme sortie que le vrai avec +noall +comments +answer (statut de
 # l'en-tete, puis les enregistrements) ; FAKE_DIG_* : listes de « hote:port »
-# (DOWN, HANG, SERVFAIL, REFUSED, EMPTY = NOERROR sans reponse), FAKE_NX,
+# (« [hote]:port » pour une IPv6, comme l'affichage du service ; DOWN, HANG, SERVFAIL, REFUSED, EMPTY = NOERROR sans reponse), FAKE_NX,
 # FAKE_BLOQUE (127.0.0.1) et FAKE_ZERO (0.0.0.0) : listes de noms.
 cat >"$D/bin/dig" <<'EOS'
 #!/usr/bin/env bash
@@ -781,7 +781,7 @@ for a in "$@"; do
 	-t) next=type ;;
 	esac
 done
-ep="$srv:$port"
+case "$srv" in *:*) ep="[$srv]:$port" ;; *) ep="$srv:$port" ;; esac
 entete() { printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 4242\n;; flags: qr rd ra; QUERY: 1, ANSWER: %s, AUTHORITY: 0, ADDITIONAL: 1\n\n' "$1" "$2"; }
 case " ${FAKE_DIG_HANG:-} " in *" $ep "*) exec sleep 30 ;; esac
 case " ${FAKE_DIG_DOWN:-} " in *" $ep "*) echo ";; communications error to $ep: timed out"; exit 9 ;; esac
@@ -968,6 +968,68 @@ if locale -a 2>/dev/null | grep -qix 'fr_FR.utf-\?8'; then
 fi
 lancer_dns "$BASE_DNS; DNS_RESOLVEURS=(192.0.2.53 \"x y\")"
 check "dns : un reglage invalide n'empeche pas les autres controles" eq "$RC/$(appels '^ip')" "1/1"
+
+# --- IPv6 : « adresse » (port 53) ou « [adresse]:port » ; IPv4 embarquee refusee ---
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(2001:db8::53)'
+check "dns : IPv6 sans crochets, port 53, code 0" eq "$RC" "0"
+check "dns : IPv6 : dig @<ipv6> sans crochets, -p 53" eq "$(appels '^dig -r -q example.com @2001:db8::53 -p 53 ')" "1"
+check "dns : IPv6 : affichage [adresse]:port" dans_journal "resolveur [2001:db8::53]:53 repond pour example.com"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=("[2001:db8::53]:5335")'
+check "dns : IPv6 entre crochets avec port, code 0" eq "$RC" "0"
+check "dns : IPv6 avec port : dig @<ipv6> -p 5335, sans crochets" eq "$(appels '^dig -r -q example.com @2001:db8::53 -p 5335 ')/$(appels '@\[')" "1/0"
+check "dns : IPv6 avec port : affichage [adresse]:port" dans_journal "resolveur [2001:db8::53]:5335 repond"
+# Crochets oublies : le port est lu comme un groupe (inherent a la notation, dit dans la doc).
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(2001:db8::53:5335)'
+check "dns : IPv6 sans crochets : le dernier groupe n'est pas un port" eq "$(appels '^dig -r -q example.com @2001:db8::53:5335 -p 53 ')" "1"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=("[2001:db8::53]")'
+check "dns : [IPv6] sans port : 53" eq "$RC/$(appels '^dig -r -q example.com @2001:db8::53 -p 53 ')" "0/1"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=("[2001:db8::53]:05335")'
+check "dns : port IPv6 normalise (zeros de tete)" eq "$RC/$(appels ' -p 5335 ')" "0/1"
+for v in 2001:db8:0:0:0:0:0:53 2001:db8:: ::2001:db8 2001:db8:1:2:3:4::5 2001:DB8::53 ::; do
+	lancer_dns "DNS_DELAI=1; DNS_RESOLVEURS=($v)"
+	check "dns : IPv6 valide $v" eq "$RC/$(appels '^dig')" "0/1"
+done
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.1 2001:db8::53 "[2001:db8::54]:5353" resolveur.example:53)'
+check "dns : liste mixte IPv4, IPv6, nom d'hote" eq "$RC/$(appels '^dig')" "0/4"
+# Valeurs refusees : rien lance, rien evalue, valeur citee avec printf %q.
+rm -f "$D/pwned"
+for v in 2001:db8:12345::1 2001:db8::1::2 1:2:3:4:5:6:7:8:9 1:2:3:4:5:6:7 1:2:3:4::5:6:7:8 \
+	'[2001:db8::53' '2001:db8::53]:5335' '[2001:db8::53]:0' '[2001:db8::53]:65536' '[2001:db8::53]:' \
+	'[2001:db8::53]:5335:1' '[2001:db8::53]x' '[2001:db8::53]:abc' 2001:db8::53%eth0 '[2001:db8::53%eth0]:53' \
+	:2001:db8::1 2001:db8::1: 2001:db8:::1 ::ffff:192.0.2.1 '[::ffff:192.0.2.1]:53' 2001:db8::g \
+	'[]:53' '[[2001:db8::53]]:53' '[192.0.2.1]:53' '[resolveur.example]:53' 2001:db8::53:5335:99999 \
+	"2001:db8::53;touch $D/pwned" "\$(touch $D/pwned)::1" '-oDirect::1' $'2001:db8::53\n::1' '[2001:db8::53]:53 -x' \
+	"[2001:db8::53]:53;touch $D/pwned"; do
+	printf -v q '%q' "$v"
+	lancer_dns "DNS_DELAI=1; DNS_RESOLVEURS=($q)"
+	check "dns : IPv6 refusee ${v:0:30}" eq "$RC/$(wc -l <"$D/calls.log")/$(test -e "$D/pwned" && echo pwned)" "1/0/"
+done
+check "dns : IPv6 refusee, reglage nomme" dans_journal "reglage invalide : DNS_RESOLVEURS"
+check "dns : IPv6 refusee, format attendu cite" dans_journal "[adresse]:port"
+
+# IPv6 muette = echec, nomme au format [adresse]:port.
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(2001:db8::53)' FAKE_DIG_DOWN="[2001:db8::53]:53"
+check "dns : IPv6 muette, echec" eq "$RC" "1"
+check "dns : IPv6 muette, nommee [adresse]:port" dans_journal "resolveur [2001:db8::53]:53 : pas de reponse pour example.com"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=("[2001:db8::53]:5335")' FAKE_DIG_HANG="[2001:db8::53]:5335"
+check "dns : IPv6 qui ne repond pas (dig bloque), echec" eq "$RC" "1"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(2001:db8::53)' FAKE_DIG_SERVFAIL="[2001:db8::53]:53"
+check "dns : IPv6 SERVFAIL, echec avec statut" dans_journal "resolveur [2001:db8::53]:53 : pas de reponse pour example.com (statut SERVFAIL"
+
+# Blocage par un resolveur IPv6.
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.54); DNS_BLOCAGE_DOMAINES=(bloque.example); DNS_BLOCAGE_RESOLVEUR=2001:db8::54' FAKE_BLOQUE=bloque.example
+check "dns : blocage via IPv6, detecte (code 1)" eq "$RC" "1"
+check "dns : blocage via IPv6, dig @<ipv6> -p 53" grep -q '^dig -r -q bloque.example @2001:db8::54 -p 53 ' "$D/calls.log"
+check "dns : blocage via IPv6, affichage [adresse]:port" dans_journal "bloque.example resout en 127.0.0.1 (via [2001:db8::54]:53)"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.54); DNS_BLOCAGE_DOMAINES=(bloque.example); DNS_BLOCAGE_RESOLVEUR="[2001:db8::54]:5353"'
+check "dns : blocage via [IPv6]:port, rien de bloque, code 0" eq "$RC/$(appels '^dig -r -q bloque.example @2001:db8::54 -p 5353 ')" "0/1"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.54); DNS_BLOCAGE_DOMAINES=(bloque.example); DNS_BLOCAGE_RESOLVEUR=2001:db8::54' FAKE_DIG_DOWN="[2001:db8::54]:53"
+check "dns : blocage via IPv6 muette : verification impossible" dans_journal "bloque.example : verification impossible (resolveur [2001:db8::54]:53 : statut aucun)"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=("[2001:db8::53]:5335" 192.0.2.54); DNS_BLOCAGE_DOMAINES=(bloque.example)' FAKE_BLOQUE=bloque.example
+check "dns : blocage par defaut : premier resolveur IPv6" eq "$RC/$(appels '^dig -r -q bloque.example @2001:db8::53 -p 5335 ')" "1/1"
+lancer_dns 'DNS_DELAI=1; DNS_RESOLVEURS=(192.0.2.54); DNS_BLOCAGE_DOMAINES=(bloque.example); DNS_BLOCAGE_RESOLVEUR="2001:db8::1::2"'
+check "dns : resolveur de blocage IPv6 invalide, arret en echec, rien lance" eq "$RC/$(wc -l <"$D/calls.log")" "1/0"
+check "dns : resolveur de blocage IPv6 invalide, reglage nomme" dans_journal "reglage invalide : DNS_BLOCAGE_RESOLVEUR"
 
 echo "session-graphique (depot git + correctifs)"
 N="$TMP/nwg"; mkdir -p "$N"

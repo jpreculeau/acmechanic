@@ -72,9 +72,11 @@
 # DNS_WG_INTERFACES=(wg0)                         # interfaces WireGuard : présente + handshake récent
 # DNS_HANDSHAKE_MAX=300                           # s : âge maximal du dernier handshake
 # DNS_RESOLVEURS=("192.0.2.53:5335" "192.0.2.54") # adresse[:port] (IPv4 ou nom d'hôte ; port 53 par défaut)
+# DNS_RESOLVEURS=("2001:db8::53" "[2001:db8::54]:5335") # IPv6 : nue (port 53) ou [adresse]:port ; ni zone « % » ni IPv4 embarquée
+#   (avec un port, crochets obligatoires : sans eux, « :5335 » est lu comme un groupe de l'adresse)
 # DNS_DOMAINE_REFERENCE=example.com               # domaine que chaque résolveur doit résoudre
 # DNS_BLOCAGE_DOMAINES=(exemple.test)             # ne doivent PAS résoudre en 127.0.0.1 (filtre qui bloque)
-# DNS_BLOCAGE_RESOLVEUR=192.0.2.54                # défaut : le premier de DNS_RESOLVEURS
+# DNS_BLOCAGE_RESOLVEUR=192.0.2.54                # défaut : le premier de DNS_RESOLVEURS (IPv6 admise)
 # DNS_DELAI=3                                     # s : délai par sonde (1 à 60)
 # Le handshake se lit par « sudo -n wg show <interface> latest-handshakes » : règle sudoers
 # sans mot de passe limitée à cette commande, une ligne par interface (sans elle, l'étape
