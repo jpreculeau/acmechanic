@@ -90,6 +90,123 @@ for d in "$ROOT"/bibliotheque/*/; do
 	check "bibliotheque/$n : source lib/service.sh" grep -q 'lib/service.sh' "$d/$n.sh"
 done
 
+echo "sauvegardes : archive privee (0600), avec et sans TAR_CMD"
+BK="$TMP/bk"; mkdir -p "$BK/src/conf"; echo secret >"$BK/src/conf/f"
+for tc in "" "nice tar"; do
+	rm -rf "$TMP/backups/bk"
+	out="$(BACKUP_ROOT="$TMP/backups" TAR_CMD="$tc" bash -c 'source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/backup.sh"
+		umask 022; creer_sauvegarde bk "$1" conf >/dev/null 2>&1; echo "rc=$?"' _ "$BK/src")"
+	a="$(find "$TMP/backups/bk" -name 'bk_*.tar.gz' 2>/dev/null | head -1)"
+	check "sauvegarde [TAR_CMD=${tc:-defaut}] : succes" eq "$out" "rc=0"
+	check "sauvegarde [TAR_CMD=${tc:-defaut}] : archive en 0600 meme sous umask 022" eq "$(stat -c %a "$a" 2>/dev/null)" "600"
+	check "sauvegarde [TAR_CMD=${tc:-defaut}] : archive lisible, conf/f dedans" grep -qx 'conf/f' <(tar tzf "$a")
+done
+rm -rf "$TMP/backups/bk"
+out="$(BACKUP_ROOT="$TMP/backups" TAR_CMD=false bash -c 'source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/backup.sh"
+	creer_sauvegarde bk "$1" conf >/dev/null 2>&1; echo "rc=$?"' _ "$BK/src")"
+check "sauvegarde : echec de tar remonte malgre la redirection, archive retiree" \
+	eq "$out/$(find "$TMP/backups/bk" -name '*.tar.gz' 2>/dev/null | wc -l)" "rc=1/0"
+
+echo "adguardhome (bouchons docker, sudo, curl : ni vrai Docker ni reseau)"
+A="$TMP/ag"; mkdir -p "$A/bin" "$A/proj/conf"
+: >"$A/proj/docker-compose.yml"; echo "dns: {}" >"$A/proj/conf/AdGuardHome.yaml"
+cat >"$A/bin/docker" <<'STUB'
+#!/bin/bash
+echo "docker[TAG=${ADGUARDHOME_TAG:-}] $*" >>"$AG_LOG"
+case "$1" in
+ps) [ "${AG_ACTIF:-0}" = 1 ] && echo adguardhome ;;
+inspect) case "$*" in
+	*State.Health.Status*) echo "${AG_SANTE:-healthy}" ;;
+	*State.Running*) echo true ;;
+	*Config.Image*) echo "adguard/adguardhome:latest|sha256:ancien" ;;
+	*) echo sha256:ancien ;;
+	esac ;;
+image) [ "$2" = inspect ] && case "${AG_IMAGE_LOCALE:-0}" in
+	1) case "$*" in *RepoDigests*) echo "adguard/adguardhome@sha256:neuf" ;; *) echo sha256:neuf ;; esac ;;
+	2) case "$*" in *RepoDigests*) echo "adguard/adguardhome@sha256:ancien" ;; *) echo sha256:ancien ;; esac ;;
+	*) exit 1 ;;
+	esac ;;
+esac
+exit 0
+STUB
+printf '#!/bin/bash\necho "sudo $*" >>"$AG_LOG"\n[ "${AG_SUDO_KO:-0}" = 1 ] && exit 1\n[ "$1" = -n ] && shift\n[ "$1" = true ] && exit 0\nexec "$@"\n' >"$A/bin/sudo"
+printf '#!/bin/bash\necho "curl $*" >>"$AG_LOG"\ncase "$*" in *http_code*) echo "${AG_HTTP:-302}" ;; *) exit 22 ;; esac\n' >"$A/bin/curl"
+chmod +x "$A/bin/docker" "$A/bin/sudo" "$A/bin/curl"
+lancer_ag() {  # lancer_ag [VAR=valeur...] : un passage du service, journal des appels dans $A/log
+	: >"$A/log"; rm -rf "$BACKUP_ROOT/adguardhome"
+	env PATH="$A/bin:$PATH" AG_LOG="$A/log" ADGUARDHOME_PROJET="$A/proj" "$@" \
+		"$ROOT/bibliotheque/adguardhome/adguardhome.sh" >/dev/null 2>&1
+}
+# Mise a jour normale : image tiree, conteneur actif sur l'ancienne.
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=1; rc=$?
+check "adguardhome : mise a jour sans echec" eq "$rc" "0"
+check "adguardhome : arret, sauvegarde par sudo tar, puis redemarrage dans cet ordre" \
+	eq "$(grep -oE ' down adguardhome$|^sudo -n tar|up -d --remove-orphans adguardhome$' "$A/log" | tr '\n' ' ' | xargs)" \
+	"down adguardhome sudo -n tar up -d --remove-orphans adguardhome"
+check "adguardhome : l'archive contient conf/ avec son fichier" \
+	grep -qx 'conf/AdGuardHome.yaml' <(tar tzf "$BACKUP_ROOT"/adguardhome/adguardhome_*.tar.gz)
+check "adguardhome : tag latest transmis au compose" grep -q 'docker\[TAG=latest\] compose .* up ' "$A/log"
+check "adguardhome : sonde HTTP par defaut sur le port 3000" grep -q 'curl .*http://127.0.0.1:3000/$' "$A/log"
+check "adguardhome : redirection 302 de l'interface = sain" \
+	grep -q 'code HTTP 302' "$LOG_DIR/adguardhome.log"
+# Garde DNS : image cible absente en local apres le pull, conteneur actif.
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=0; rc=$?
+check "adguardhome : image cible absente, conteneur actif jamais arrete" \
+	not grep -qE ' (down|up) |sudo -n tar' "$A/log"
+check "adguardhome : image cible absente, le pull a ete tente" grep -qE ' pull adguardhome$' "$A/log"
+check "adguardhome : image cible absente, echec signale (code 1)" eq "$rc" "1"
+# sudo sans mot de passe indisponible : rien n'est touche, echec propre.
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=1 AG_SUDO_KO=1; rc=$?
+check "adguardhome : sudo refuse, arret net (code 1)" eq "$rc" "1"
+check "adguardhome : sudo refuse, ni pull ni arret ni sauvegarde" not grep -qE 'compose|tar' "$A/log"
+check "adguardhome : sudo refuse, raison au journal" grep -q 'sudo demande un mot de passe' "$LOG_DIR/adguardhome.log"
+# ADGUARDHOME_SUDO=non : tar direct, sudo jamais appele.
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=1 ADGUARDHOME_SUDO=non; rc=$?
+check "adguardhome : ADGUARDHOME_SUDO=non, sauvegarde sans sudo" eq "$rc/$(grep -c sudo "$A/log")" "0/0"
+# Reglages : canal et URL.
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=1 ADGUARDHOME_CANAL=edge ADGUARDHOME_URL=http://192.0.2.10:8080/
+check "adguardhome : ADGUARDHOME_CANAL pilote le tag du compose" grep -q 'docker\[TAG=edge\] compose .* up ' "$A/log"
+check "adguardhome : ADGUARDHOME_URL pilote la sonde" grep -q 'curl .*http://192.0.2.10:8080/$' "$A/log"
+# Modele de compose et documentation.
+C="$ROOT/bibliotheque/adguardhome/docker-compose.yml"
+check "adguardhome : compose, image pilotee par ADGUARDHOME_TAG" grep -qx '    image: adguard/adguardhome:${ADGUARDHOME_TAG:-latest}' "$C"
+check "adguardhome : compose, container_name et reseau hote" \
+	eq "$(grep -cxE '    container_name: adguardhome|    network_mode: host' "$C")" "2"
+check "adguardhome : compose, healthcheck avec start_interval" grep -q 'start_interval: 5s' "$C"
+check "adguardhome : compose, sonde DNS (nslookup), pas de port web fige" \
+	eq "$(grep -v '^#' "$C" | grep -c 'nslookup')/$(grep -v '^#' "$C" | grep -cE 'wget|:3000|:80/')" "1/0"
+# Conteneur unhealthy sur la bonne image : la gate le recree (coupure DNS) ;
+# sain, il reste intact.
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=2 AG_SANTE=unhealthy
+check "adguardhome : conteneur unhealthy, recreation (d'ou une sonde independante du port web)" grep -qE ' down adguardhome$' "$A/log"
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=2 AG_SANTE=healthy
+check "adguardhome : conteneur sain sur la bonne image, ni arret ni recreation" not grep -qE ' (down|up) ' "$A/log"
+# ADGUARDHOME_SUDO : seulement oui ou non.
+for v in peut-etre OUI "oui non"; do
+	lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=1 "ADGUARDHOME_SUDO=$v"; rc=$?
+	check "adguardhome : ADGUARDHOME_SUDO invalide [$v] refuse avant toute action" \
+		eq "$rc/$(grep -cE 'compose|tar' "$A/log")" "1/0"
+done
+# ADGUARDHOME_ELEMENTS : sauvegarde de work/ en plus, valeurs validees.
+mkdir -p "$A/proj/work"; echo stats >"$A/proj/work/stats.db"
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=1 "ADGUARDHOME_ELEMENTS=conf work"
+check "adguardhome : ADGUARDHOME_ELEMENTS ajoute work/ a l'archive" \
+	eq "$(tar tzf "$BACKUP_ROOT"/adguardhome/adguardhome_*.tar.gz | grep -cE '^(conf/AdGuardHome.yaml|work/stats.db)$')" "2"
+lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=1
+check "adguardhome : par defaut, seul conf/ est sauvegarde" \
+	eq "$(tar tzf "$BACKUP_ROOT"/adguardhome/adguardhome_*.tar.gz | grep -c '^work')" "0"
+for v in '../etc' '/etc' 'conf;id' '.' 'conf ..'; do
+	lancer_ag AG_ACTIF=1 AG_IMAGE_LOCALE=1 "ADGUARDHOME_ELEMENTS=$v"; rc=$?
+	check "adguardhome : ADGUARDHOME_ELEMENTS invalide [$v] refuse avant toute action" \
+		eq "$rc/$(grep -cE 'compose|tar' "$A/log")" "1/0"
+done
+check "adguardhome : icone du cadre" grep -q '\[adguardhome\]=' "$ROOT/lib/tableau.sh"
+for v in ADGUARDHOME_PROJET ADGUARDHOME_DONNEES ADGUARDHOME_URL ADGUARDHOME_CANAL ADGUARDHOME_SUDO; do
+	check "adguardhome : $v dans local.conf.example" grep -q "$v" "$ROOT/local.conf.example"
+done
+check "adguardhome : ligne du tableau des services du README" grep -q '^| \[`adguardhome`\](adguardhome/) |' "$ROOT/bibliotheque/README.md"
+check "adguardhome : reglage specifique ADGUARDHOME_SUDO dans le README" grep -q 'ADGUARDHOME_SUDO' "$ROOT/bibliotheque/README.md"
+
 echo "mises a jour git (auto-mise a jour, depots-git)"
 # Copie du dossier de travail dans un depot jetable + un amont nu.
 G="$TMP/git"; mkdir -p "$G"
@@ -1324,6 +1441,27 @@ check "pull reussi : arret puis recreation" grep -qE ' down svc \[libre\]' <<<"$
 check "pull sous verrou partage" grep -qE ' pull svc \[partage\]' <<<"$out"
 check "up sous verrou partage (pull implicite des dependances)" grep -qE ' up -d .*svc \[partage\]' <<<"$out"
 check "prune sous verrou exclusif" grep -qx 'image prune \[exclusif\]' <<<"$out"
+# Redemarrage en echec : l'image precedente (devenue orpheline apres le pull)
+# n'est pas purgee, elle sert de retour arriere ; nominal : purge inchangee.
+for mode in echec ok; do
+	rm -f "$TMP/compose.log"
+	MODE=$mode bash -c "$MSD_BOUCHONS"'
+		docker() { echo "docker $*" >>"$VERROU_DIR/compose.log"; return 0; }
+		compose() { echo "$*" >>"$1/compose.log"; [ "$MODE" = ok ] || [ "$2" != up ]; }
+		maintenir_service_docker "$1" svc "" editeur/app:latest non /d' _ "$TMP" >/dev/null 2>&1
+	n="$(grep -c 'docker image prune' "$TMP/compose.log")"
+	if [ "$mode" = echec ]; then check "redemarrage en echec : images non purgees" eq "$n" "0"
+	else check "redemarrage reussi : images purgees" eq "$n" "1"; fi
+done
+# Un echec ANTERIEUR au redemarrage (NB_ECHEC deja a 1) ne bloque pas la purge :
+# seul l'ecart pendant le redemarrage compte.
+rm -f "$TMP/compose.log"
+MODE=ok bash -c "$MSD_BOUCHONS"'
+	docker() { echo "docker $*" >>"$VERROU_DIR/compose.log"; return 0; }
+	compose() { echo "$*" >>"$1/compose.log"; }
+	NB_ECHEC=1
+	maintenir_service_docker "$1" svc "" editeur/app:latest non /d' _ "$TMP" >/dev/null 2>&1
+check "echec anterieur, redemarrage reussi : images purgees" eq "$(grep -c 'docker image prune' "$TMP/compose.log")" "1"
 # Delais passes a run_etape, a chaque appel : l'attente du verrou y est
 # comprise (delai_etape_*), sinon l'etape serait coupee pendant qu'elle
 # attend encore un prune. Le faux run_etape note <libelle>|<delai>.

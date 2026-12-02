@@ -85,10 +85,18 @@ creer_sauvegarde() {
 	# TAR_CMD peut contenir plusieurs mots (« sudo tar ») : tableau.
 	local tar_cmd
 	read -ra tar_cmd <<<"${TAR_CMD:-tar}"
-	if ! "${prio[@]}" "${tar_cmd[@]}" czf "$archive" \
-		"${opts_exclusion[@]}" \
-		--ignore-failed-read \
-		-C "$source_dir" "${presents[@]}" 2>>"$LOG_FILE"; then
+	# L'archive est ecrite par le shell de l'utilisateur (czf - ... >archive),
+	# sous umask 077 : fichier a l'utilisateur en 0600, meme quand tar tourne
+	# sous sudo (une archive creee par root serait en 0644 et exposerait ce
+	# qu'elle contient : mots de passe haches, cles...). Le code de retour
+	# est celui de tar : la redirection n'est pas un pipe.
+	if ! (
+		umask 077
+		"${prio[@]}" "${tar_cmd[@]}" czf - \
+			"${opts_exclusion[@]}" \
+			--ignore-failed-read \
+			-C "$source_dir" "${presents[@]}" >"$archive" 2>>"$LOG_FILE"
+	); then
 		err "Echec de la creation de l'archive $archive (details dans $LOG_FILE)"
 		rm -f "$archive"
 		return 1

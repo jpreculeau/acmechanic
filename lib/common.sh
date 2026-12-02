@@ -1596,11 +1596,18 @@ maintenir_service_docker() {
 	if [ "$sauvegarder" = "oui" ]; then
 		run_etape "$service : sauvegarde" 600 creer_sauvegarde "$service" "$source" "${elements[@]}"
 	fi
+	local echecs_avant_up=$NB_ECHEC
 	run_etape "$service : redemarrage" "$(delai_etape_up)" \
 		redemarrer_service "$projet" "$service"
 	_verifier_apres_demarrage "$service" "$url"
-	run_etape "$service : nettoyage images orphelines" \
-		"$(delai_etape_prune "$ATTENTE_PRUNE_SERVICE")" nettoyer_images "$ATTENTE_PRUNE_SERVICE"
+	if [ "$NB_ECHEC" -gt "$echecs_avant_up" ]; then
+		# L'ancienne image est devenue orpheline avec le pull : ce service
+		# ne la purge pas ; un nettoyage ulterieur du passage peut le faire.
+		warn "$service : redemarrage ou verification en echec, images orphelines gardees par ce service ; un nettoyage ulterieur du passage peut les purger."
+	else
+		run_etape "$service : nettoyage images orphelines" \
+			"$(delai_etape_prune "$ATTENTE_PRUNE_SERVICE")" nettoyer_images "$ATTENTE_PRUNE_SERVICE"
+	fi
 	NB_MAJ=$((NB_MAJ + 1))
 	enregistrer_version "$service" "$ver_avant" "$(version_docker "$service" 2>/dev/null || echo "?")"
 }

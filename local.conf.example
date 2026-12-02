@@ -38,6 +38,12 @@
 # JELLYFIN_PROJET="/opt/media/jellyfin"
 # JELLYFIN_CANAL=unstable
 # ARR_SERVICES=(sonarr radarr)
+# ADGUARDHOME_PROJET="/srv/adguardhome"          # dossier du docker-compose.yml (défaut : ~/adguardhome)
+# ADGUARDHOME_DONNEES="/srv/adguardhome"         # dossier qui contient conf/ (défaut : ADGUARDHOME_PROJET)
+# ADGUARDHOME_URL="http://127.0.0.1:80/"         # sonde : port choisi dans l'assistant (80 proposé), IP d'écoute de l'interface ; 302 = sain
+# ADGUARDHOME_CANAL=latest
+# ADGUARDHOME_ELEMENTS="conf work"                # sauvegardé (défaut : conf) ; work = statistiques, journal, baux DHCP
+# ADGUARDHOME_SUDO=oui                            # conf/ appartient à root : sauvegarde par « sudo -n tar » (non : sans sudo)
 # SONARR_CANAL=develop
 
 # --- Affichage ---

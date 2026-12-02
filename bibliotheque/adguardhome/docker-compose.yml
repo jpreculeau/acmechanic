@@ -1,0 +1,30 @@
+# AdGuard Home — modèle. network_mode host : DNS sur le port 53 du réseau
+# (libérez-le d'abord s'il est pris, par exemple par un résolveur local) et
+# interface web sur le port choisi dans l'assistant (3000 avant, 80 proposé
+# ensuite) : ADGUARDHOME_URL doit le suivre. La sonde ci-dessous est un test
+# DNS (nslookup de BusyBox, présent dans l'image) : indépendante du port web,
+# elle répond tant qu'AdGuard Home répond (même NXDOMAIN) sur 127.0.0.1:53 ;
+# s'il n'écoute que sur une IP du réseau, mettez cette IP à la place.
+# conf/ est écrit par le conteneur, donc propriété de root : voir
+# ADGUARDHOME_SUDO dans bibliotheque/adguardhome/adguardhome.sh.
+services:
+  adguardhome:
+    image: adguard/adguardhome:${ADGUARDHOME_TAG:-latest}
+    container_name: adguardhome
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./work:/opt/adguardhome/work
+      - ./conf:/opt/adguardhome/conf
+    healthcheck:
+      test: ["CMD-SHELL", "nslookup localhost 127.0.0.1 2>&1 | grep -qE '^Name:|server can.t find' || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
