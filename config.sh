@@ -43,8 +43,10 @@ if [[ -z "${EXCLUS+x}" ]]; then EXCLUS=(acmechanic restore); fi
 # --- Délais (secondes) -------------------------------------------------------
 # Par service : doit couvrir un gros pull (DELAI_PULL, lib/common.sh)
 # + arrêt + sauvegarde + redémarrage + vérification + nettoyage, attentes
-# du verrou des images comprises (~2970 s au pire avec les défauts).
-: "${DELAI_SERVICE:=3000}"
+# du verrou des images comprises (~2970 s au pire avec les défauts), et
+# celle du verrou du client torrent (DELAI_CLIENT_TORRENT, 300 s) pour
+# cross-seed, soit ~3270 s ; SEUIL_FIGE (3600 s) reste au-dessus.
+: "${DELAI_SERVICE:=3300}"
 : "${DELAI_SYSTEME:=1800}"             # upgrade Nala / APT
 
 # --- Sauvegardes -------------------------------------------------------------

@@ -127,7 +127,7 @@ Ne modifiez pas `config.sh` : surchargez ses variables dans **`local.conf`** (ig
 | `SERVICES_EXTRA_DIRS` | `()` | Dossiers scannés en plus |
 | `ORDRE_DIR` | `<acmechanic>/ordre.d` | Liens `NN-<nom>.sh` imposant l'ordre |
 | `EXCLUS` | `(acmechanic restore)` | Scripts jamais lancés comme services |
-| `DELAI_SERVICE` | `3000` | Délai max d'un service (s) |
+| `DELAI_SERVICE` | `3300` | Délai max d'un service (s) |
 | `DELAI_SYSTEME` | `1800` | Délai max de l'upgrade système (s) |
 | `DELAI_VERROU_PARTAGE` | `120` | Attente max (s) d'un pull ou d'un `up` derrière un `docker image prune` en cours (s'ajoute au délai de ces étapes, donc au budget `DELAI_SERVICE`) |
 | `DELAI_VERROU_EXCLUSIF` | `DELAI_PULL` (1200) | Attente max (s) du prune de `nettoyage` derrière les pulls en cours ; au-delà, il est reporté |
@@ -136,6 +136,7 @@ Ne modifiez pas `config.sh` : surchargez ses variables dans **`local.conf`** (ig
 | `BACKUP_GARDER` | `5` | Archives conservées par service |
 | `LIMITE_CPU` / `LIMITE_RAM_SOUPLE` / `LIMITE_RAM_DURE` | `200%` / `1G` / `2G` | Bornes du cgroup de chaque service |
 | `CROSS_SEED_CONFIG` | `<CROSS_SEED_DONNEES>/config/config.js` | `cross-seed` et `nettoyage` : le `config.js` de cross-seed, lu sur l'hôte (`linkDirs`, `dataDirs`, `torrentClients`) |
+| `DELAI_CLIENT_TORRENT` | `300` | Attente max (s) du verrou du client torrent (`client-torrent.lock` dans `VERROU_DIR`) : un script qui arrête le client pour sa maintenance le tient en exclusif (`qbit_verrou exclusif` … `qbit_liberer`, `lib/xseed.sh`) ; `cross-seed` et `nettoyage` le prennent partagé le temps de leurs appels à l'API. Non obtenu : contrôles qui dépendent du client sautés, avec la raison. Compté dans le budget `DELAI_SERVICE` |
 | `CROSS_SEED_QBIT_URL` | celle de `config.js` | API qBittorrent vue de l'hôte, identifiants compris (`http://utilisateur:motdepasse@127.0.0.1:8080`) ; vide = l'entrée `qbittorrent:` de `torrentClients` |
 | `CROSS_SEED_LIENS` | `oui` | `cross-seed` : contrôle des liens physiques au démarrage (`non` = ignoré) |
 | `NETTOYAGE_XSEED` | `oui` | `nettoyage` : proposition (jamais automatique) de retrait des liens cross-seed orphelins (`non` = ignoré) |

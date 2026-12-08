@@ -99,7 +99,7 @@ esac
 SERVICE_NAME="acmechanic"
 # Le watchdog de common.sh tue le script au-dela de SEUIL_FIGE (1 h par
 # defaut, calibre pour UN service). Acmechanic enchaine services (jusqu'a
-# DELAI_SERVICE = 3000 s) puis systeme (jusqu'a 600+1800+600 s) : 1 h
+# DELAI_SERVICE = 3300 s) puis systeme (jusqu'a 600+1800+600 s) : 1 h
 # pouvait le tuer en plein `nala upgrade`. 2 h 30 couvre le pire cas.
 SEUIL_FIGE="${SEUIL_FIGE:-9000}"
 # shellcheck source=lib/common.sh

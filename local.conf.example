@@ -7,7 +7,7 @@
 # SERVICES_EXTRA_DIRS=("$HOME/scripts")
 
 # --- Délais ---
-# DELAI_SERVICE=3000
+# DELAI_SERVICE=3300
 # DELAI_SYSTEME=1800
 # DELAI_VERROU_PARTAGE=120     # pull/up derrière un prune en cours
 # DELAI_VERROU_EXCLUSIF=1200   # prune de nettoyage derrière les pulls
@@ -67,6 +67,7 @@
 # NETTOYAGE_JOURNAL=2weeks          # ou non
 # NETTOYAGE_XSEED=non               # ne plus proposer le retrait des liens cross-seed orphelins
 # CROSS_SEED_CONFIG="$HOME/cross-seed/config/config.js"   # config.js lu sur l'hôte (linkDirs, dataDirs)
+# DELAI_CLIENT_TORRENT=300          # attente du client torrent arrêté pour maintenance (verrou)
 # CROSS_SEED_QBIT_URL="http://utilisateur:motdepasse@127.0.0.1:8080"   # défaut : torrentClients de config.js
 # CROSS_SEED_LIENS=non              # pas de contrôle des liens physiques au démarrage de cross-seed
 # ACMEFRAG_CIBLE="/chemin/vers/disque/Videos"

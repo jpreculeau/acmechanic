@@ -56,7 +56,8 @@ _maintenance_interrompre() {
 # Filet de securite contre un fige total. Doit rester SUPERIEUR au pire
 # cumul d'un service, attentes du verrou des images comprises (voir
 # config.sh) : pull 1320 + arret 120 + sauvegarde 600 + redemarrage 300
-# + verifications 270 + nettoyage 360 = ~2970 s.
+# + verifications 270 + nettoyage 360 = ~2970 s, + attente du verrou du
+# client torrent (DELAI_CLIENT_TORRENT, lib/xseed.sh) 300 = ~3270 s.
 SEUIL_FIGE="${SEUIL_FIGE:-3600}"   # 1 h
 
 # Delai accorde a un `compose pull`. 120 s etait irrealiste : une image
@@ -646,14 +647,15 @@ run_etape() {
 	debut=$SECONDS
 
 	# </dev/null : garantit qu'aucune commande ne peut attendre une saisie.
-	# 9>&- (et 7>&-, verrou d'un clone) : ferme le descripteur du verrou
+	# 9>&- (et 7>&-, verrou d'un clone ; 4>&-, verrou du client torrent,
+	# lib/xseed.sh) : ferme le descripteur du verrou
 	# dans l'enfant. Sans cela,
 	# l'enfant herite du verrou du parent et le maintient ouvert, ce qui
 	# bloque les executions suivantes et empeche les scripts appeles de
 	# prendre leur propre verrou.
 	(
 		"$@"
-	) </dev/null 9>&- 7>&- &
+	) </dev/null 9>&- 7>&- 4>&- &
 	local pid_tache=$!
 
 	# Minuterie : tue la tache si elle depasse le delai accorde.
@@ -664,7 +666,7 @@ run_etape() {
 		kill -TERM "$pid_tache" 2>/dev/null
 		sleep 5
 		kill -KILL "$pid_tache" 2>/dev/null
-	) >/dev/null 2>&1 9>&- 7>&- &
+	) >/dev/null 2>&1 9>&- 7>&- 4>&- &
 	local pid_minuterie=$!
 
 	if wait "$pid_tache" 2>/dev/null; then

@@ -149,11 +149,14 @@ liens_orphelins() {
 	0) ;;
 	1) ignorer_etape "$libelle" "identifiants qBittorrent refuses ($QBIT_BASE ; refus memorise dans $QBIT_REFUS, a supprimer si le mot de passe a ete corrige cote qBittorrent)"; return 0 ;;
 	2) ignorer_etape "$libelle" "qBittorrent injoignable ($QBIT_BASE, HTTP ${QBIT_HTTP:-aucune reponse})"; return 0 ;;
+	5) ignorer_etape "$libelle" "verrou du client torrent non obtenu (qBittorrent en maintenance ?)"; return 0 ;;
 	4) ignorer_etape "$libelle" "qBittorrent demande une authentification et l'URL n'a pas d'identifiants (CROSS_SEED_QBIT_URL)"; return 0 ;;
 	*) ignorer_etape "$libelle" "URL de qBittorrent inconnue (torrentClients de config.js, ou CROSS_SEED_QBIT_URL)"; return 0 ;;
 	esac
-	local contenus=""
-	if ! fichier_temp contenus || ! qbit_chemins_contenus >"$contenus"; then
+	local contenus="" lu=0
+	fichier_temp contenus && qbit_chemins_contenus >"$contenus" && lu=1
+	qbit_liberer   # fin des appels a l'API : la maintenance du client peut passer
+	if [ "$lu" -ne 1 ]; then
 		ignorer_etape "$libelle" "API qBittorrent sans reponse exploitable ($QBIT_BASE : jq absent, ou acces refuse)"
 		return 0
 	fi

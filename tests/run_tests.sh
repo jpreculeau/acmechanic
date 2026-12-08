@@ -676,6 +676,62 @@ check "qbit_session : seul l'hote est appele (jamais les identifiants dans l'URL
 check "qbit_session : fichiers temporaires supprimes a la sortie" \
 	bash -c '[ -n "$1" ] && [ ! -e "$1" ] && [ ! -e "$1.lock" ]' _ "$(tail -n 1 <<<"$out")"
 
+# Verrou du client torrent : une maintenance qui arrete qBittorrent tient le
+# verrou exclusif ; les lecteurs de l'API (qbit_session) le prennent partage.
+# Temoins poses SOUS le verrou, attendus 10 s au plus (pas de delai fixe).
+cat >"$XS/verrou.sh" <<'EOS'
+SERVICE_NAME=t; source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/xseed.sh"
+attendre() { local i; for i in $(seq 200); do [ -e "$1" ] && return 0; sleep 0.05; done; echo "temoin absent : $1" >&2; exit 1; }
+D="$1"; rm -f "$D"/tient* "$D/libre"
+u="http://127.0.0.1:8080"
+# 1. Maintenance en cours, delai epuise : 5, et l'API n'est pas appelee.
+bash -c 'source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/xseed.sh"
+	qbit_verrou exclusif 0 || exit 1; touch "$1/tient-x"; sleep 2' _ "$D" &
+tenant=$!
+attendre "$D/tient-x"
+: >"$CURL_LOG"
+DELAI_CLIENT_TORRENT=0 qbit_session "$u"; echo "maintenance=$? appels=$(wc -l <"$CURL_LOG")"
+# 2. Delai suffisant : la session attend la fin de la maintenance.
+QBIT_SANS_MDP=oui DELAI_CLIENT_TORRENT=30 qbit_session "$u"; echo "apres=$? $QBIT_VERROU_TENU"
+wait "$tenant"   # pas `wait` seul : il attendrait aussi le chien de garde du socle
+# 3. Lecteur en cours (verrou partage garde) : la maintenance ne l'obtient pas, puis si.
+bash -c 'source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/xseed.sh"
+	qbit_verrou exclusif 0; echo "x-occupe=$?"' >>"$D/libre"
+qbit_liberer; echo "libere=$QBIT_VERROU_TENU."
+bash -c 'source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/xseed.sh"
+	qbit_verrou exclusif 0; echo "x-libre=$?"' >>"$D/libre"
+cat "$D/libre"
+qbit_verrou exclusive; echo "mode=$?"
+VERROU_DIR="$D/absent" qbit_verrou partage 0; echo "fichier=$?"
+# 4. Conversion refusee (flock la ferait en lachant d'abord l'ancien verrou).
+qbit_verrou partage 0; qbit_verrou exclusif 0; echo "conversion=$? $QBIT_VERROU_TENU"
+bash -c 'source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/xseed.sh"
+	qbit_verrou exclusif 0; echo "toujours-tenu=$?"'
+qbit_liberer
+qbit_verrou partage abc; echo "delai=$?"
+# 5. Session en echec (injoignable) : verrou rendu.
+qbit_session "http://a:b@injoignable:1"; echo "echec=$? ${QBIT_VERROU_TENU:-libre}"
+# 6. Le verrou n'est pas herite par un processus detache lance par une etape.
+qbit_verrou exclusif 0
+run_etape "detache" 10 bash -c "setsid sleep 3 >/dev/null 2>&1 </dev/null &" >/dev/null 2>&1
+qbit_liberer
+flock -n -x "$VERROU_DIR/client-torrent.lock" true && echo "detache=libre" || echo "detache=tenu"
+EOS
+out="$(PATH="$XS/bin:$PATH" CURL_LOG="$XS/curl-verrou.log" QBIT_REFUS="$XS/refus-verrou" bash "$XS/verrou.sh" "$XS" 2>/dev/null)"
+check "client torrent en maintenance (verrou exclusif tenu) : qbit_session rend 5 sans appeler l'API" \
+	eq "$(sed -n 1p <<<"$out")" "maintenance=5 appels=0"
+check "client torrent : qbit_session attend la fin de la maintenance, puis garde le verrou partage" \
+	eq "$(sed -n 2p <<<"$out")" "apres=0 partage"
+check "client torrent : la maintenance attend les lecteurs (75), qbit_liberer rend la main" \
+	eq "$(sed -n '3,5p' <<<"$out" | tr '\n' /)" "libere=./x-occupe=75/x-libre=0/"
+check "client torrent : mode invalide 2, fichier de verrou impossible a ouvrir 75" \
+	eq "$(sed -n '6,7p' <<<"$out" | tr '\n' /)" "mode=2/fichier=75/"
+check "client torrent : conversion partage -> exclusif refusee (2), le partage reste tenu" \
+	eq "$(sed -n '8,9p' <<<"$out" | tr '\n' /)" "conversion=2 partage/toujours-tenu=75/"
+check "client torrent : delai invalide => 2" eq "$(sed -n 10p <<<"$out")" "delai=2"
+check "client torrent : session en echec => verrou rendu" eq "$(sed -n 11p <<<"$out")" "echec=2 libre"
+check "client torrent : verrou pas herite par les fils d'une etape" eq "$(sed -n 12p <<<"$out")" "detache=libre"
+
 echo "cross-seed : controles au demarrage (bouchons)"
 # Le service entier, avec lib/service.sh deja « charge » : docker_* bouchonnes,
 # docker inspect bouchonne par XS_MONTAGES (source<TAB>destination).
@@ -742,13 +798,15 @@ SERVICE_NAME=maison; source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANI
 docker() { [ "$1" = inspect ] && [ "${*: -1}" = mon-xseed ] && cat "$XS_MONTAGES"; }   # autre conteneur : absent
 xseed_controler mon-xseed
 echo "echecs=$NB_ECHEC"
+echo "verrou=${QBIT_VERROU_TENU:-libre}"
 EOS
 : >"$XS/att"; : >"$XS/montages"
 out="$(env PATH="$XS/bin:$PATH" QBIT_INFO="$XS/info.json" QBIT_SAVE="$XS/data" XS_MONTAGES="$XS/montages" \
 	CROSS_SEED_CONFIG="$XS/config/config.js" ACMECHANIC_ATTENTION_FICHIER="$XS/att" QBIT_REFUS="$XS/refus" \
 	LOG_DIR="$TMP/maison" bash "$XS/maison.sh" 2>/dev/null)"
 check "xseed_controler depuis un script maison : conteneur donne en argument inspecte, points d'attention, aucun echec" \
-	eq "$(tail -n 1 <<<"$out")/$(grep -c "monte dans le conteneur au meme chemin" "$XS/att")/$(grep -c 'INFO .*liens orphelins : 2 sur 4' "$TMP/maison/maison.log")" "echecs=0/4/1"
+	eq "$(grep "^echecs=" <<<"$out")/$(grep -c "monte dans le conteneur au meme chemin" "$XS/att")/$(grep -c 'INFO .*liens orphelins : 2 sur 4' "$TMP/maison/maison.log")" "echecs=0/4/1"
+check "xseed_controler : verrou du client torrent rendu apres les appels a l'API" eq "$(tail -n 1 <<<"$out")" "verrou=libre"
 printf '%s\t%s\n' "$XS" "$XS" >"$XS/montages"
 
 echo "nettoyage : liens cross-seed jamais supprimes, orphelins proposes (bouchons)"

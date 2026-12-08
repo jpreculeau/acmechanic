@@ -85,11 +85,81 @@ qbit_url() {
 # inverse reste litterale (printf %b l'interpreterait).
 _url_decoder() { local s="${1//\\/\\\\}"; printf '%b' "${s//%/\\x}"; }
 
+# --- Verrou du client torrent -----------------------------------------------
+# Un script qui ARRETE le client pour sa maintenance (mise a jour, sauvegarde
+# a froid) prend le verrou exclusif avant l'arret et le garde jusqu'a la
+# relance confirmee (qbit_verrou exclusif ... qbit_liberer). Les lecteurs de
+# l'API le prennent partage dans qbit_session et le rendent (qbit_liberer)
+# des leurs appels finis ; qbit_session le rend lui-meme s'il echoue. La
+# maintenance attend qu'ils aient fini, eux attendent qu'elle soit finie, au
+# plus DELAI_CLIENT_TORRENT secondes (300 par defaut). Sans lui, un passage
+# en parallele trouvait le client arrete et sautait ses controles. Fichier
+# client-torrent.lock dans VERROU_DIR (meme valeur pour tous les preneurs),
+# descripteur 4, ferme dans les fils de run_etape (comme 7 et 9) ; un
+# processus durable lance autrement ne doit pas en heriter (4>&-).
+QBIT_VERROU_TENU=""
+
+# qbit_verrou partage|exclusif [delai] : prend le verrou (attente bornee).
+# Codes : 0 obtenu (ou deja tenu dans ce mode) ; 2 mode ou delai invalide,
+# ou deja tenu dans l'autre mode (pas de conversion : flock lacherait
+# d'abord l'ancien verrou) ; VERROU_NON_OBTENU (75) non obtenu dans le
+# delai, ou fichier impossible a ouvrir. Pas de compteur de prises : un seul
+# qbit_liberer rend le verrou, meme pris deux fois (ne pas appeler
+# xseed_controler, qui le rend, avec une session encore ouverte).
+qbit_verrou() {
+	local nom="${1:-}" delai="${2:-${DELAI_CLIENT_TORRENT:-300}}" mode
+	local fichier="${VERROU_DIR:-/tmp}/client-torrent.lock"
+	case "$nom" in
+	partage) mode=-s ;;
+	exclusif) mode=-x ;;
+	*)
+		echo "qbit_verrou : mode « $nom » invalide (partage|exclusif)" >&2
+		return 2 ;;
+	esac
+	if ! [[ "$delai" =~ ^[0-9]+$ ]]; then
+		echo "qbit_verrou : delai « $delai » invalide (secondes)" >&2
+		return 2
+	fi
+	[ "$QBIT_VERROU_TENU" = "$nom" ] && return 0
+	if [ -n "$QBIT_VERROU_TENU" ]; then
+		echo "qbit_verrou : deja tenu en $QBIT_VERROU_TENU, pas de conversion en $nom" >&2
+		return 2
+	fi
+	# Cree s'il manque, puis ouvert en lecture (comme avec_verrou_images) :
+	# un fichier d'un autre compte reste utilisable s'il est lisible.
+	# `true`, pas `:` : voir avec_verrou_images (bash --posix).
+	[ -e "$fichier" ] || true >>"$fichier" 2>/dev/null
+	if ! { command exec 4<"$fichier"; } 2>/dev/null; then
+		warn "Verrou du client torrent impossible a creer ou a lire ($fichier)"
+		return "$VERROU_NON_OBTENU"
+	fi
+	if ! flock -n "$mode" 4; then
+		log "En attente du verrou du client torrent ($nom, ${delai}s au plus)..."
+		if ! flock "$mode" -w "$delai" 4; then
+			exec 4<&-
+			return "$VERROU_NON_OBTENU"
+		fi
+	fi
+	QBIT_VERROU_TENU="$nom"
+	return 0
+}
+
+# qbit_liberer : rend le verrou (sans effet s'il n'est pas tenu).
+qbit_liberer() {
+	[ -n "$QBIT_VERROU_TENU" ] || return 0
+	exec 4<&-
+	QBIT_VERROU_TENU=""
+}
+
 # qbit_session <url> : ouvre une session sur l'API. Pose QBIT_BASE (URL sans
 # identifiants, sans / final) et QBIT_COOKIE (fichier, supprime a la sortie).
 # Codes : 0 ouverte (ou API accessible sans mot de passe) ; 1 identifiants
 # refuses ; 2 injoignable (QBIT_HTTP : code HTTP, vide sans reponse) ; 3 URL
 # vide ; 4 authentification requise mais aucun identifiant dans l'URL.
+# 5 verrou partage non obtenu (client en maintenance, ou verrou inutilisable :
+# qbit_verrou dit pourquoi au journal),
+# l'API n'est pas appelee. Ouverte (0), la session tient le verrou partage :
+# a rendre par qbit_liberer une fois les appels finis ; en echec, il est rendu.
 # L'API est d'abord essayee sans identifiants (reglage qBittorrent « pas
 # d'authentification pour les clients sur localhost ») : le login ne sert
 # que si elle refuse. Un refus est memorise (fichier QBIT_REFUS, avec
@@ -103,8 +173,18 @@ _url_decoder() { local s="${1//\\/\\\\}"; printf '%b' "${s//%/\\x}"; }
 QBIT_BASE="" QBIT_COOKIE="" QBIT_REPONSE="" QBIT_IDENT=""
 : "${QBIT_REFUS:=${XDG_CACHE_HOME:-$HOME/.cache}/acmechanic-qbit-refus}"
 qbit_session() {
+	local code
+	[ -n "${1:-}" ] || return 3
+	qbit_verrou partage || return 5
+	_qbit_session "$1" && return 0
+	code=$?
+	qbit_liberer
+	return "$code"
+}
+
+# _qbit_session <url> : ouverture proprement dite (verrou deja tenu).
+_qbit_session() {
 	local url="$1" ident="" utilisateur="" mdp="" reponse empreinte code
-	[ -n "$url" ] || return 3
 	# scheme://[ident@]hote[:port][/...] : ident = ce qui precede le dernier @ de l'autorite
 	local autorite="${url#*://}" reste
 	reste="${autorite#*/}"; [ "$reste" = "$autorite" ] && reste=""
@@ -303,9 +383,11 @@ xseed_controler() {
 		fi ;;
 	1) warn "cross-seed : identifiants qBittorrent refuses ($QBIT_BASE ; refus memorise dans $QBIT_REFUS, a supprimer si le mot de passe a ete corrige cote qBittorrent) : orphelins et dossier d'arrivee non controles." ;;
 	2) warn "cross-seed : qBittorrent injoignable ($QBIT_BASE, HTTP ${QBIT_HTTP:-aucune reponse}) : orphelins et dossier d'arrivee non controles." ;;
+	5) warn "cross-seed : verrou du client torrent non obtenu (qBittorrent en maintenance ?) : orphelins et dossier d'arrivee non controles." ;;
 	4) warn "cross-seed : qBittorrent demande une authentification et l'URL n'a pas d'identifiants (CROSS_SEED_QBIT_URL) : orphelins et dossier d'arrivee non controles." ;;
 	*) warn "cross-seed : URL de qBittorrent inconnue (torrentClients de config.js, ou CROSS_SEED_QBIT_URL) : orphelins et dossier d'arrivee non controles." ;;
 	esac
+	qbit_liberer   # fin des appels a l'API : la maintenance du client peut passer
 
 	# Sources des liens : dataDirs et dossier d'arrivee, chacun une fois.
 	local -A vu=()
