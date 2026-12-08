@@ -607,6 +607,7 @@ if [ "$faire_services" = true ]; then
 				ACMECHANIC_COMPTEURS_FICHIER="$FICHIER_COMPTEURS" \
 				ACMECHANIC_ATTENTION_FICHIER="$FICHIER_ATTENTION" \
 				ACMECHANIC_PARALLELE=1 \
+				DELAI_SERVICE="$DELAI_SERVICE" \
 				timeout "$DELAI_SERVICE" bash "$chemin" \
 				</dev/null >"$DOSSIER_SORTIES/$nom.sortie" 2>&1 9>&- &
 			SVC_NOM[$!]="$nom"

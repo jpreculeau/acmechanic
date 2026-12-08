@@ -855,6 +855,183 @@ check "nettoyage : NETTOYAGE_XSEED=non => ignore" eq "$rc/$(grep -c 'orphelins -
 nettoyage CROSS_SEED_CONFIG="$XS/config/sans-liens.js"; rc=$?
 check "nettoyage : pas de linkDirs => rien a proposer, code 0" eq "$rc/$(grep -c 'rien a proposer' "$NH/logs/nettoyage/nettoyage.log")" "0/1"
 
+echo "flatpak : coupure et relance controlee (bouchons)"
+# Faux flatpak/systemctl/systemd-run : chaque appel est note dans $FK/journal.
+# $FK/actif : nombre de `flatpak ps` qui voient encore le client ;
+# $FK/lecteur : nombre de lectures « active » de l'unite de la minuterie.
+FK="$TMP/fk"
+mkdir -p "$FK/bin"
+cat >"$FK/bin/flatpak" <<'EOS'
+#!/bin/bash
+echo "flatpak $*" >>"$FK/journal"
+case "$1" in
+remote-ls) [[ "$*" == *--user* ]] || exit 0
+	printf 'Client\torg.exemple.Client\t2.0\n'
+	[ "$FSC" = gros ] && seq 20000 | sed 's/^/runtime.Filler.Ligne/'
+	exit 0 ;;
+ps) n=$(cat "$FK/actif"); if [ "$n" -gt 0 ]; then echo org.exemple.Client; echo $((n - 1)) >"$FK/actif"; fi; exit 0 ;;
+kill) flock -n -s "$VERROU_DIR/client-torrent.lock" true || echo "VERROU-TENU" >>"$FK/journal"
+	[ "$FSC" = tenace ] || echo 0 >"$FK/actif"; exit 0 ;;
+list) { [[ "$FSC" == systeme* ]] && [[ "$*" == *--user* ]]; } || echo org.exemple.Client; exit 0 ;;
+uninstall) flock -n -s "$VERROU_DIR/client-torrent.lock" true || echo "VERROU-TENU-APRES" >>"$FK/journal"; exit 0 ;;
+update) flock -n -x "$VERROU_DIR/client-torrent.lock" true || echo "MAJ-SOUS-VERROU" >>"$FK/journal"
+	[ "$FSC" = interrompu ] && [[ "$*" == *--user* ]] && kill -TERM "$(cat "$FK/pid")"; exit 0 ;;
+*) exit 0 ;;
+esac
+EOS
+cat >"$FK/bin/systemctl" <<'EOS'
+#!/bin/bash
+echo "systemctl $*" >>"$FK/journal"
+case "$*" in
+*"show -p LoadState --value lecteur.timer") [ "$FSC" = bus ] && exit 1; echo loaded ;;
+*"show -p ActiveState --value lecteur.timer") [ "$FSC" = bus ] && exit 1
+	if [ "$FSC" = arretee ]; then echo inactive; else echo active; fi ;;
+*"show -p Unit --value lecteur.timer") echo lecteur.service ;;
+*"show -p ActiveState --value lecteur.service")
+	n=$(cat "$FK/lecteur"); if [ "$n" -gt 0 ]; then echo active; [ "$n" -lt 900 ] && echo $((n - 1)) >"$FK/lecteur"; else echo inactive; fi ;;
+esac
+exit 0
+EOS
+cat >"$FK/bin/systemd-run" <<'EOS'
+#!/bin/bash
+echo "systemd-run $*" >>"$FK/journal"
+echo "ARGS $(printf '[%s]' "$@")" >>"$FK/journal"
+for fd in 4 9; do [ -e "/proc/$$/fd/$fd" ] && echo "FD-HERITE $fd" >>"$FK/journal"; done
+case "$*" in *--on-active*) exit 0 ;; esac
+if [ "$FSC" = meurt ]; then echo 2 >"$FK/actif"; else echo 999 >"$FK/actif"; fi
+exit 0
+EOS
+# sleep : instantane pour les attentes du service (< 60 s), reel pour les
+# minuteries de run_etape (delais de ses etapes).
+printf '#!/bin/sh\n[ "${1%%%%.*}" -ge 60 ] 2>/dev/null && exec %s "$1"\nexit 0\n' "$(command -v sleep)" >"$FK/bin/sleep"
+printf '#!/bin/sh\nexit 1\n' >"$FK/bin/pgrep"
+# sudo : refuse, sauf pour les scenarios « systeme* » et « reserve » (mise a jour --system).
+printf '#!/bin/sh\ncase "$FSC" in systeme*|reserve) ;; *) exit 1 ;; esac\n[ "$1" = -n ] && shift\nexec "$@"\n' >"$FK/bin/sudo"
+chmod +x "$FK/bin/"*
+flatpak_svc() {  # [LECTEUR=n] flatpak_svc <scenario> [ligne de conf...] : un passage du service, renvoie son code
+	local sc="$1" maison="$FK/maison"; shift
+	rm -rf "$maison" "$FK/logs"; mkdir -p "$maison/.var/app/org.exemple.Client/config/client" "$FK/logs"
+	echo x >"$maison/.var/app/org.exemple.Client/config/client/client.conf"
+	: >"$FK/journal"; : >"$FK/att"; echo 999 >"$FK/actif"; echo "${LECTEUR:-2}" >"$FK/lecteur"
+	{
+		echo 'FLATPAK_SAUVEGARDES=(client:org.exemple.Client)'
+		echo 'declare -gA FLATPAK_PAUSE=([org.exemple.Client]="lecteur.timer")'
+		echo 'FLATPAK_CLIENT_TORRENT=org.exemple.Client'
+		printf '%s\n' "$@"
+	} >"$FK/conf"
+	env HOME="$maison" PATH="$FK/bin:$PATH" FK="$FK" FSC="$sc" VERROU_DIR="$FK" LOG_DIR="$FK/logs" \
+		ACMECHANIC_CONF_SYSTEME="$FK/conf" ACMECHANIC_ATTENTION_FICHIER="$FK/att" \
+		ACMECHANIC_VERSIONS_FICHIER="$FK/versions" BACKUP_ROOT="$FK/sauvegardes" \
+		bash -c 'echo $$ >"$1/pid"; exec bash "$2"' _ "$FK" "$ROOT/bibliotheque/flatpak/flatpak.sh" \
+		</dev/null >"$FK/sortie" 2>&1
+}
+ordre() {  # ordre <debut de ligne>... : 0 si chaque appel est au journal, dans cet ordre
+	local n=0 m
+	for m in "$@"; do
+		n="$(awk -v n="$n" -v m="$m" 'NR > n && index($0, m) == 1 {print NR; exit}' "$FK/journal")"
+		[ -n "$n" ] || { echo "       appel absent ou hors d'ordre : $m"; return 1; }
+	done
+}
+reprises() { grep -c '^systemctl --user start lecteur.timer' "$FK/journal"; }
+verrou_libre() { flock -n -x "$FK/client-torrent.lock" true; }
+
+flatpak_svc nominal; rc=$?
+check "flatpak : minuterie suspendue, kill sous verrou exclusif, mise a jour, relance, reprise" \
+	ordre "systemctl --user stop lecteur.timer" "VERROU-TENU" "flatpak update -y --noninteractive --user" \
+		"systemd-run --user --quiet --collect --unit=relance-client-" "systemctl --user start lecteur.timer"
+check "flatpak : relance stable, code 0, verrou rendu, aucun descripteur herite" \
+	eq "$rc/$(grep -c 'client relancee' "$FK/logs/flatpak.log")/$(verrou_libre && echo libre)/$(grep -c FD-HERITE "$FK/journal")" "0/1/libre/0"
+check "flatpak : mise a jour faite client ferme, sous verrou exclusif" grep -q MAJ-SOUS-VERROU "$FK/journal"
+check "flatpak : verrou rendu des la relance, avant les etapes suivantes" not grep -q VERROU-TENU-APRES "$FK/journal"
+check "flatpak : filet de reprise arme puis desarme" \
+	ordre "systemd-run --user --quiet --collect --unit=reprise-lecteur --on-active" "systemctl --user stop reprise-lecteur.timer"
+check "flatpak : unite de la minuterie attendue avant la coupure" \
+	eq "$(grep -c 'show -p ActiveState --value lecteur.service' "$FK/journal")" 3
+
+flatpak_svc gros; rc=$?
+check "flatpak : longue liste de mises a jour (> 64 Kio) : l'application declaree est vue" \
+	eq "$rc/$(grep -c '^flatpak kill' "$FK/journal")" "0/1"
+
+flatpak_svc meurt; rc=$?
+check "flatpak : relance qui meurt : deux essais, puis echec et action proposee" \
+	eq "$rc/$(grep -c '^systemd-run .*unit=relance-client-' "$FK/journal")/$(grep -c 'client ne redemarre pas' "$FK/att")" "1/2/1"
+check "flatpak : relance qui meurt : l'essai 2 arrete l'unite de l'essai 1" \
+	ordre "systemd-run --user --quiet --collect --unit=relance-client-" "systemctl --user stop relance-client-" \
+		"flatpak kill org.exemple.Client"
+check "flatpak : relance qui meurt : verrou rendu, minuterie reprise" \
+	eq "$(verrou_libre && echo libre)/$(reprises)" "libre/1"
+check "flatpak : relance qui meurt : commande proposee par systemd-run" \
+	grep -qF 'systemd-run --user --collect -- flatpak run org.exemple.Client' "$FK/att"
+
+# Verrou partage tenu jusqu'au temoin « fin », pose apres le passage.
+rm -f "$FK/tient" "$FK/fin"
+flock -s "$FK/client-torrent.lock" -c "touch '$FK/tient'; while [ ! -e '$FK/fin' ]; do sleep 0.1; done" &
+for i in $(seq 100); do [ -e "$FK/tient" ] && break; sleep 0.05; done
+flatpak_svc verrou 'FLATPAK_PAUSE_DELAI=1'; rc=$?
+touch "$FK/fin"; wait; rm -f "$FK/tient" "$FK/fin"
+check "flatpak : client torrent occupe (verrou partage tenu) : ni kill ni mise a jour, report propose" \
+	eq "$rc/$(grep -c '^flatpak kill' "$FK/journal")/$(grep -c 'update -y' "$FK/journal")/$(grep -c 'mise a jour reportee' "$FK/att")" "0/0/0/1"
+check "flatpak : client torrent occupe : minuterie reprise" \
+	ordre "systemctl --user stop lecteur.timer" "systemctl --user start lecteur.timer"
+
+LECTEUR=900 flatpak_svc occupe 'FLATPAK_PAUSE_DELAI=0'; rc=$?
+check "flatpak : passage de la minuterie en cours : report, rien de ferme, minuterie reprise" \
+	eq "$rc/$(grep -c '^flatpak kill' "$FK/journal")/$(reprises)/$(grep -c 'mise a jour reportee' "$FK/att")" "0/0/1/1"
+
+flatpak_svc arretee; rc=$?
+check "flatpak : minuterie deja arretee : ni suspendue ni reprise, coupure faite" \
+	eq "$rc/$(grep -cE '^systemctl --user (stop|start) lecteur.timer' "$FK/journal")/$(grep -c '^flatpak kill' "$FK/journal")" "0/0/1"
+
+flatpak_svc tenace; rc=$?
+check "flatpak : application qui ne se ferme pas : verrou et minuterie rendus avant la mise a jour" \
+	ordre "flatpak kill" "systemctl --user start lecteur.timer" "flatpak update -y --noninteractive --user"
+check "flatpak : application qui ne se ferme pas : mise a jour hors verrou" not grep -q MAJ-SOUS-VERROU "$FK/journal"
+
+flatpak_svc budget 'DELAI_SERVICE=400'; rc=$?
+check "flatpak : budget du service trop court : mise a jour utilisateur reportee, relance faite" \
+	eq "$(grep -c 'update -y --noninteractive --user' "$FK/journal")/$(grep -q 'budget du passage epuise' "$FK/logs/flatpak.log" && echo dit)/$(grep -c '^systemd-run .*unit=relance-client-' "$FK/journal")" "0/dit/1"
+
+flatpak_svc interrompu; rc=$?
+check "flatpak : interruption pendant la mise a jour : relance sans controle, signalee, tout rendu" \
+	eq "$(grep -c '^systemd-run .*unit=relance-client-.*-interruption' "$FK/journal")/$(grep -c 'relancee sans controle' "$FK/att")/$(verrou_libre && echo libre)/$(reprises)" "1/1/libre/1"
+
+flatpak_svc lanceur 'declare -gA FLATPAK_LANCEUR=([org.exemple.Client]="/opt/mon lanceur")'; rc=$?
+check "flatpak : FLATPAK_LANCEUR remplace flatpak run, un seul argument jamais decoupe" \
+	grep -qE '^ARGS .*\[--\]\[/opt/mon lanceur\]$' "$FK/journal"
+
+flatpak_svc systeme 'DELAI_SERVICE=10000'; rc=$?
+check "flatpak : application installee pour le systeme : relancee apres sa mise a jour, avant les nettoyages" \
+	eq "$(ordre "flatpak update -y --noninteractive --user" "flatpak update -y --noninteractive --system" \
+		"systemd-run --user --quiet --collect --unit=relance-client-" "flatpak uninstall --unused" && echo ordre)/$(grep -c VERROU-TENU-APRES "$FK/journal")" "ordre/0"
+check "flatpak : filet de reprise au-dela du budget du service (DELAI_SERVICE + attente + 600)" \
+	grep -qF -- '--on-active=11500 ' "$FK/journal"
+
+flatpak_svc systeme-budget 'DELAI_SERVICE=400'; rc=$?
+check "flatpak : budget trop court : mise a jour systeme reportee aussi, relance faite" \
+	eq "$(grep -c 'update -y --noninteractive --system' "$FK/journal")/$(grep -q 'applications systeme -- ignore : reportee : budget' "$FK/logs/flatpak.log" && echo dit)/$(grep -c '^systemd-run .*unit=relance-client-' "$FK/journal")" "0/dit/1"
+
+# Relance deja faite apres l'etape utilisateur : plus de reserve pour elle,
+# la mise a jour systeme garde tout le budget restant.
+flatpak_svc reserve 'DELAI_SERVICE=400'; rc=$?
+check "flatpak : relance deja faite : mise a jour systeme sans reserve de relance" \
+	eq "$(grep -c 'update -y --noninteractive --user' "$FK/journal")/$(grep -c 'update -y --noninteractive --system' "$FK/journal")" "0/1"
+
+flatpak_svc bus; rc=$?
+check "flatpak : etat des minuteries illisible (bus utilisateur) : rien de ferme, report" \
+	eq "$rc/$(grep -c '^flatpak kill' "$FK/journal")/$(grep -c 'mise a jour reportee' "$FK/att")" "0/0/1"
+
+flatpak_svc tableau 'unset FLATPAK_PAUSE; FLATPAK_PAUSE=(lecteur.timer)'; rc=$?
+check "flatpak : FLATPAK_PAUSE sans declare -A : arret explicite avant toute action" \
+	eq "$rc/$(grep -cE '^flatpak (kill|update)' "$FK/journal")/$(grep -c 'tableau associatif' "$FK/logs/flatpak.log")" "1/0/1"
+
+flatpak_svc delai 'FLATPAK_PAUSE_DELAI=15m'; rc=$?
+check "flatpak : FLATPAK_PAUSE_DELAI invalide : arret avant toute action" \
+	eq "$rc/$(grep -cE '^flatpak (kill|update)' "$FK/journal")/$(grep -c 'FLATPAK_PAUSE_DELAI invalide' "$FK/logs/flatpak.log")" "1/0/1"
+
+flatpak_svc pause 'declare -gA FLATPAK_PAUSE=([org.exemple.Client]="lecteur.service *")'; rc=$?
+check "flatpak : FLATPAK_PAUSE sans .timer : ignore avec la raison, jamais arrete" \
+	eq "$rc/$(grep -c 'systemctl --user stop' "$FK/journal")/$(grep -c "n'est pas une minuterie" "$FK/logs/flatpak.log")" "0/0/2"
+
 echo "acmefrag : lignes du rapport relayees au bilan (bouchons)"
 # Faux AcmeFrag : --dry-run ecrit les lignes d'un AcmeFrag recent (AF_RAPPORT=oui)
 cat >"$AFD/AcmeFrag.sh" <<'EOS'
@@ -1714,7 +1891,7 @@ check "tache anticipee : son etape est au journal" \
 # fichier <service>.sortie est ecrase au passage suivant).
 SK="$TMP/services-ko"
 mkdir -p "$SK/enpanne"
-printf '#!/bin/bash\nSERVICE_NAME=enpanne\nsource "${ACMECHANIC_HOME}/lib/common.sh"\nprintf "\\037ERREUR\\037etape-en-panne\\n"\nfor i in $(seq 25); do echo "remplissage-$i"; done\nprintf "\\033]0;titre\\007\\033[31mtrace-de-la-panne\\033(B\\033[0m\\n"\nprintf "octet\\0nul\\n"\nexit 1\n' \
+printf '#!/bin/bash\nSERVICE_NAME=enpanne\nsource "${ACMECHANIC_HOME}/lib/common.sh"\necho "${DELAI_SERVICE:-absent}" >"$DELAI_VU"\nprintf "\\037ERREUR\\037etape-en-panne\\n"\nfor i in $(seq 25); do echo "remplissage-$i"; done\nprintf "\\033]0;titre\\007\\033[31mtrace-de-la-panne\\033(B\\033[0m\\n"\nprintf "octet\\0nul\\n"\nexit 1\n' \
 	>"$SK/enpanne/enpanne.sh"
 chmod +x "$SK/enpanne/enpanne.sh"
 # Bouchons en tete du PATH : ni sudo, ni Docker, ni reseau (un passage
@@ -1728,9 +1905,15 @@ done
 # Sous fr_FR.UTF-8 quand elle existe (la CI la genere) : les plages de
 # sed dependent de la collation, et celle-ci refuse [0-?].
 locale_reelle="$(locale -a 2>/dev/null | grep -iE '^fr_FR\.utf-?8$' | head -n 1)"
+# DELAI_SERVICE pose par un fichier de reglages, pas par l'environnement :
+# sinon le service en heriterait sans qu'Acmechanic le transmette.
+echo 'DELAI_SERVICE=777' >"$TMP/conf-delai"
 LC_ALL="${locale_reelle:-$LC_ALL}" PATH="$BK:$PATH" SERVICES_DIR="$SK" ORDRE_DIR="$TMP/vide" \
+	ACMECHANIC_CONF_SYSTEME="$TMP/conf-delai" DELAI_VU="$TMP/delai-vu" \
 	ACMECHANIC_AUTO_MAJ=non "$C/acmechanic.sh" --services </dev/null >/dev/null 2>"$TMP/enpanne.err"
 check "service en echec : passage en echec" eq "$?" 1
+# Un script prive ne relit pas config.sh : il recoit le budget du passage.
+check "DELAI_SERVICE transmis au service" eq "$(cat "$TMP/delai-vu")" 777
 check "service en echec : le sudo appele est le bouchon" grep -q "^$BK/sudo " "$BK/appels"
 check "service en echec : le docker appele est le bouchon" grep -q "^$BK/docker " "$BK/appels"
 check "service en echec : fin de sa sortie au journal, sans sequences de terminal" \

@@ -97,6 +97,14 @@
 # FLATPAK_SAUVEGARDES=(
 # 	"monapp:org.exemple.MonApp"
 # )
+# Pendant qu'une application est fermée (sauvegarde à froid, mise à jour) :
+# minuteries systemd --user suspendues, et verrou du client torrent tenu
+# pour le client déclaré ; relance contrôlée par systemd-run --user.
+# declare -gA FLATPAK_PAUSE=([org.exemple.MonApp]="lecteur.timer")
+# Lanceur : chemin d'un exécutable, sans argument.
+# declare -gA FLATPAK_LANCEUR=([org.exemple.MonApp]="$HOME/.local/bin/monapp-start")
+# FLATPAK_CLIENT_TORRENT="org.exemple.MonApp"
+# FLATPAK_PAUSE_DELAI=900
 
 # --- Services restaurables par restore.sh ---
 # SERVICES_CONNUS=(mon-app monapp)

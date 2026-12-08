@@ -127,7 +127,7 @@ Ne modifiez pas `config.sh` : surchargez ses variables dans **`local.conf`** (ig
 | `SERVICES_EXTRA_DIRS` | `()` | Dossiers scannés en plus |
 | `ORDRE_DIR` | `<acmechanic>/ordre.d` | Liens `NN-<nom>.sh` imposant l'ordre |
 | `EXCLUS` | `(acmechanic restore)` | Scripts jamais lancés comme services |
-| `DELAI_SERVICE` | `3300` | Délai max d'un service (s) |
+| `DELAI_SERVICE` | `3300` | Délai max d'un service (s) ; transmis à chaque service (un script maison connaît ainsi son budget) |
 | `DELAI_SYSTEME` | `1800` | Délai max de l'upgrade système (s) |
 | `DELAI_VERROU_PARTAGE` | `120` | Attente max (s) d'un pull ou d'un `up` derrière un `docker image prune` en cours (s'ajoute au délai de ces étapes, donc au budget `DELAI_SERVICE`) |
 | `DELAI_VERROU_EXCLUSIF` | `DELAI_PULL` (1200) | Attente max (s) du prune de `nettoyage` derrière les pulls en cours ; au-delà, il est reporté |
@@ -149,6 +149,10 @@ Ne modifiez pas `config.sh` : surchargez ses variables dans **`local.conf`** (ig
 | `DNS_BLOCAGE_RESOLVEUR` | premier de `DNS_RESOLVEURS` | `dns` : résolveur interrogé pour ces domaines (mêmes formes que `DNS_RESOLVEURS`, IPv6 comprise) |
 | `DNS_DELAI` | `3` | `dns` : délai (s) par sonde, de 1 à 60 |
 | `FLATPAK_SAUVEGARDES` | `()` | `nom:identifiant.flatpak` à sauvegarder |
+| `FLATPAK_PAUSE` | vide | `flatpak` : tableau associatif (`declare -gA`) identifiant → minuteries systemd `--user` (`.timer`, séparées par des espaces ; une autre unité est ignorée) à suspendre pendant que l'application est fermée ; le service attend aussi la fin du passage en cours de leur unité. Une minuterie déjà arrêtée est laissée telle quelle, une minuterie inconnue ignorée ; un état illisible (bus utilisateur injoignable) reporte la mise à jour. Filet : `reprise-<minuterie>` la relance seule si le service meurt sans rien rendre |
+| `FLATPAK_PAUSE_DELAI` | `900` | `flatpak` : entier ; attente max (s) des unités de `FLATPAK_PAUSE` et du verrou du client torrent avant de fermer l'application ; au-delà, mise à jour reportée au passage suivant (point d'attention) |
+| `FLATPAK_CLIENT_TORRENT` | vide | `flatpak` : identifiant du client torrent ; pendant qu'il est fermé, le service tient le verrou du client torrent en exclusif ; `cross-seed` et `nettoyage` l'attendent au plus `DELAI_CLIENT_TORRENT` s |
+| `FLATPAK_LANCEUR` | `flatpak run <identifiant>` | `flatpak` : tableau associatif identifiant → chemin d'un exécutable de relance, sans argument (un script qui prépare l'environnement, par exemple). Relance par `systemd-run --user` (sortie : `journalctl --user -u relance-<nom>-…`), réussie si l'application tourne encore 20 s après son démarrage (`flatpak ps`) ; un second essai, puis échec et action proposée. L'application hérite de l'environnement du gestionnaire `--user` : la session graphique doit l'y importer (`dbus-update-activation-environment --systemd --all` au démarrage du compositeur), sinon la relance échoue (visible au bilan). Une application installée pour le système est relancée juste après la mise à jour système |
 | `SERVICES_CONNUS` + `config_service()` | vides | Services restaurables par `restore.sh` |
 
 **Priorité** : `local.conf` > `/etc/acmechanic.conf` > variables d'environnement > défauts.

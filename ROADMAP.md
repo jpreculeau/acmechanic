@@ -41,5 +41,4 @@ Ce qui est prévu, par version. Les priorités peuvent bouger : les issues et PR
 - [ ] **Notifications** en fin de run : ntfy, Gotify, e-mail (uniquement si échec ou action à faire)
 - [ ] **Installation du minuteur** : `acmechanic --installer-minuteur` (timer systemd utilisateur, heure réglable)
 - [ ] **Registres hors Docker Hub** (ghcr.io, Codeberg, lscr.io) : digest distant sans pull, comme pour Docker Hub
-- [ ] **Service `flatpak`** : prendre le verrou du client torrent (`qbit_verrou exclusif`) quand il ferme un client déclaré, et relance contrôlée (sortie gardée, stabilité vérifiée, second essai)
 - [ ] Autres langues (catalogues `locale/<code>.sh` : contributions bienvenues)
