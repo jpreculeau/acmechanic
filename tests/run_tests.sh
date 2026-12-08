@@ -66,6 +66,25 @@ check "lien numerote : ordre impose" grep -qE 'alpha +ordre impose' <<<"$liste"
 ln -s "$ROOT/bibliotheque/syncthing" "$S/syncthing"
 liste="$(SERVICES_DIR="$S" ORDRE_DIR="$TMP/vide" "$ROOT/acmechanic.sh" --liste 2>&1)"
 check "service de la bibliotheque lie (symlink) detecte" grep -qE 'syncthing +detecte automatiquement' <<<"$liste"
+# Service de la bibliotheque lie ET place dans l'ordre (lien vers le lien) :
+# compte une seule fois, a sa place dans l'ordre.
+mkdir -p "$TMP/ordre-lien"
+ln -s "$S/syncthing/syncthing.sh" "$TMP/ordre-lien/20-syncthing.sh"
+liste="$(SERVICES_DIR="$S" ORDRE_DIR="$TMP/ordre-lien" "$ROOT/acmechanic.sh" --liste 2>&1)"
+check "service de la bibliotheque lie et ordonne : une seule fois" \
+	eq "$(grep -cE '^ +syncthing +' <<<"$liste")/$(grep -cE 'syncthing +ordre impose' <<<"$liste")" "1/1"
+ln -sfn "$ROOT/bibliotheque/syncthing/syncthing.sh" "$TMP/ordre-lien/20-syncthing.sh"
+liste="$(SERVICES_DIR="$S" ORDRE_DIR="$TMP/ordre-lien" "$ROOT/acmechanic.sh" --liste 2>&1)"
+check "service lie, ordonne par un lien vers la bibliotheque : une seule fois" \
+	eq "$(grep -cE '^ +syncthing +' <<<"$liste")/$(grep -cE 'syncthing +ordre impose' <<<"$liste")" "1/1"
+# Un meme script atteint par deux dossiers de SERVICES_EXTRA_DIRS : une fois.
+mkdir -p "$TMP/x1" "$TMP/x2"
+ln -s "$S/alpha" "$TMP/x1/alpha"; ln -s "$S/alpha" "$TMP/x2/alpha"
+printf 'SERVICES_EXTRA_DIRS=("%s" "%s")\n' "$TMP/x1" "$TMP/x2" >"$TMP/conf-extra"
+liste="$(ACMECHANIC_CONF_SYSTEME="$TMP/conf-extra" SERVICES_DIR="$TMP/vide" ORDRE_DIR="$TMP/vide" \
+	"$ROOT/acmechanic.sh" --liste 2>&1)"
+check "script atteint par deux dossiers de decouverte : une seule fois" \
+	eq "$(grep -cE '^ +alpha +detecte automatiquement' <<<"$liste")" 1
 # --liste n'a aucun effet : rien n'est ecrit au journal d'Acmechanic.
 : >"$LOG_DIR/acmechanic.log"
 SERVICES_DIR="$S" ORDRE_DIR="$TMP/vide" "$ROOT/acmechanic.sh" --liste >/dev/null 2>&1

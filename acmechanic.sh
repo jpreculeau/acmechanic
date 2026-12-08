@@ -130,7 +130,8 @@ DOSSIER_ORDRE="$ORDRE_DIR"
 # Deux sources :
 #   1. les liens de docker-updates/ (ordre impose par leur prefixe)
 #   2. tout script <dossier>/<meme-nom>.sh sous SERVICES_DIR (ou un
-#      dossier de SERVICES_EXTRA_DIRS) utilisant lib/common.sh et non deja pris en compte
+#      dossier de SERVICES_EXTRA_DIRS) utilisant lib/common.sh et non deja pris
+#      en compte (chemins compares resolus)
 # ---------------------------------------------------------------------
 decouvrir_services() {
 	SERVICES_TROUVES=()
@@ -177,7 +178,7 @@ decouvrir_services() {
 	fi
 
 	# --- 2. Decouverte automatique ---
-	local candidats=() script nom
+	local candidats=() script nom reel
 	while IFS= read -r script; do
 		[ -n "$script" ] && candidats+=("$script")
 	done < <(
@@ -192,13 +193,17 @@ decouvrir_services() {
 		# Le script doit porter le nom de son dossier.
 		[ "$(basename "$(dirname "$script")")" = "$nom" ] || continue
 		est_exclu "$nom" && continue
-		deja_pris "$script" && continue
+		# Chemin resolu, comme celui des liens numerotes : un service de la
+		# bibliotheque active par lien et place dans l'ordre, ou un script
+		# atteint par deux dossiers de decouverte, ne compte qu'une fois.
+		reel="$(readlink -f "$script")"
+		deja_pris "$reel" && continue
 		# Les bibliotheques ne sont pas des services.
 		[ "$(basename "$(dirname "$script")")" = "lib" ] && continue
 
 		if utilise_la_bibliotheque "$script"; then
 			SERVICES_TROUVES+=("auto|$nom|$script")
-			deja_vus+=("$script")
+			deja_vus+=("$reel")
 		else
 			# Signale sans executer : c'est peut-etre un service en
 			# cours d'ecriture, ou un simple outil sans rapport.
