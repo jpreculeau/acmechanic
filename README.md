@@ -138,6 +138,9 @@ Ne modifiez pas `config.sh` : surchargez ses variables dans **`local.conf`** (ig
 | `CROSS_SEED_CONFIG` | `<CROSS_SEED_DONNEES>/config/config.js` | `cross-seed` et `nettoyage` : le `config.js` de cross-seed, lu sur l'hôte (`linkDirs`, `dataDirs`, `torrentClients`) |
 | `DELAI_CLIENT_TORRENT` | `300` | Attente max (s) du verrou du client torrent (`client-torrent.lock` dans `VERROU_DIR`) : un script qui arrête le client pour sa maintenance le tient en exclusif (`qbit_verrou exclusif` … `qbit_liberer`, `lib/xseed.sh`) ; `cross-seed` et `nettoyage` le prennent partagé le temps de leurs appels à l'API. Non obtenu : contrôles qui dépendent du client sautés, avec la raison. Compté dans le budget `DELAI_SERVICE` |
 | `CROSS_SEED_QBIT_URL` | celle de `config.js` | API qBittorrent vue de l'hôte, identifiants compris (`http://utilisateur:motdepasse@127.0.0.1:8080`) ; vide = l'entrée `qbittorrent:` de `torrentClients` |
+| `LIENS_CONFIG` | `~/.config/liens/liens.toml` | `liens` et `nettoyage` : configuration unique des liens physiques (un `.liens` par système de fichiers ; `python3` ≥ 3.11) ; voir [la bibliothèque](bibliotheque/README.md) |
+| `LIENS_RELEASES_CONTENEUR` / `LIENS_RELEASES_SCRIPT` / `LIENS_RELEASES_OUTIL` / `LIENS_RELEASES_UTILISATEUR` / `LIENS_RELEASES_MONTAGES` / `LIENS_DELAI` | vide (contrôle désactivé) / vide / `releases` / vide / vide / `60` | `liens` : contrôle générique des dossiers de release (lecture seule) : conteneur, script python envoyé sur l'entrée standard de `docker exec -i` (une ligne par dossier, vu du conteneur), clé de `[outils]` attendue, compte du `docker exec` (`-u`, omis si vide), montages `chemin-conteneur=chemin-hôte` en plus de `docker inspect`, délai en secondes |
+| `LIENS_PROPRIETAIRE_INTERDIT` / `LIENS_ACL` | `root` / `oui` | `liens` : compte qui ne doit posséder aucun dossier de liens ; contrôle des ACL par défaut (`non` = ignoré) |
 | `CROSS_SEED_LIENS` | `oui` | `cross-seed` : contrôle des liens physiques au démarrage (`non` = ignoré) |
 | `NETTOYAGE_XSEED` | `oui` | `nettoyage` : proposition (jamais automatique) de retrait des liens cross-seed orphelins (`non` = ignoré) |
 | `CLAUDE_REPRISE_ATTENTE` | `30` | `outils-ia` : attente (s) avant le second et dernier essai d'un `claude update` en échec (registre npm parfois injoignable) |
@@ -169,6 +172,8 @@ acmechanic/
 │   ├── common.sh          # journal, verrous, étapes, bridage, registre, gate Docker
 │   ├── backup.sh          # archives + manifeste SHA-256 + rotation
 │   ├── service.sh         # socle des services (docker_standard...)
+│   ├── xseed.sh           # liens physiques de cross-seed, API qBittorrent, verrou du client
+│   ├── liens.sh           # liens.toml : dossiers de liens, protection du ménage, contrôle
 │   └── i18n.sh            # langues (t, tv)
 ├── locale/                # catalogues fr.sh (référence), en.sh, themes/
 │   └── tableau.sh         # affichage fixe (cases, icônes, couleurs)

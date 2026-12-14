@@ -7,7 +7,8 @@
 # partage par bibliotheque/cross-seed (controles, bilan) et
 # bibliotheque/nettoyage (liens orphelins, en proposition seulement) ; un
 # script maison peut appeler xseed_controler (voir en fin de fichier).
-# Rien ici ne supprime quoi que ce soit.
+# Rien ici ne supprime quoi que ce soit. Les dossiers de liens de liens.toml
+# (lib/liens.sh) sont proteges comme les linkDirs.
 #
 # Reglages (surchargeables dans local.conf) :
 #   CROSS_SEED_CONFIG    config.js de cross-seed, lu sur l'hote
@@ -296,25 +297,39 @@ xseed_liens_orphelins() {
 		}'
 }
 
-# xseed_protege <chemin> : vrai si <chemin> est dans un dossier de liens de
-# cross-seed : sous un linkDir de config.js, ou avec un composant
-# « xseed-links » (nom conventionnel, meme sans config.js lisible). Aucune
-# regle de menage ne supprime la : un nom de plus sur un inode ne coute
-# rien, et le retirer casse le seed du tracker qui l'utilise.
+# xseed_protege <chemin> : vrai si <chemin> est dans un dossier de liens :
+# sous un linkDir de config.js, avec un composant « xseed-links » (nom
+# conventionnel, meme sans config.js lisible), ou sous un dossier de liens de
+# liens.toml (lib/liens.sh : « .liens » compris, qui porte aussi les dossiers
+# d'autres outils). Aucune regle de menage ne supprime la : un nom de plus sur
+# un inode ne coute rien, et le retirer casse le seed du tracker (ou la
+# release) qui l'utilise.
 # Les linkDirs sont lus une fois (cache _XSEED_LIENS, pour le config.js
 # courant) : xseed_protege est appele pour chaque fichier a supprimer.
-_XSEED_LIENS=() _XSEED_LIENS_CONFIG=""
+# Protection par union : le test d'origine (chemin et linkDir tels quels, y
+# compris le linkDir « / » qui protege tout) ET le test sur les formes
+# normalisees (« // », « /./ », « .. » ne contournent rien). Les formes
+# normalisees sont calculees une fois, au remplissage du cache.
+_XSEED_LIENS=() _XSEED_LIENS_N=() _XSEED_LIENS_CONFIG=""
 xseed_protege() {
-	local chemin="$1" l
+	local chemin="$1" l n i
 	[[ "/$chemin/" == */xseed-links/* ]] && return 0
+	liens_protege "$chemin" && return 0
+	n="$_LIENS_NORM"   # forme normalisee calculee par liens_protege (toujours en premier)
+	[[ "$n/" == */xseed-links/* ]] && return 0
 	if [ "$_XSEED_LIENS_CONFIG" != "$CROSS_SEED_CONFIG" ]; then
 		mapfile -t _XSEED_LIENS < <(xseed_liens_dossiers 2>/dev/null)
+		_XSEED_LIENS_N=()
+		for l in "${_XSEED_LIENS[@]}"; do _liens_norm "$l"; _XSEED_LIENS_N+=("$_LIENS_NORM"); done
 		_XSEED_LIENS_CONFIG="$CROSS_SEED_CONFIG"
 	fi
-	for l in "${_XSEED_LIENS[@]}"; do
-		l="${l%/}"
+	for i in "${!_XSEED_LIENS[@]}"; do
+		l="${_XSEED_LIENS[$i]%/}"
 		[ "$chemin" = "$l" ] && return 0
 		[[ "$chemin" == "$l"/* ]] && return 0
+		l="${_XSEED_LIENS_N[$i]}"
+		[ "$n" = "$l" ] && return 0
+		[[ "$n" == "${l%/}"/* ]] && return 0
 	done
 	return 1
 }
@@ -445,3 +460,8 @@ xseed_controler() {
 	fi
 	ok "$libelle -- controles faits"
 }
+
+# Configuration unique des liens (liens.toml) : liens_protege, liens_controler.
+# Charge en dernier : liens.sh recharge ce fichier, protege par sa garde.
+# shellcheck source=liens.sh
+source "$(dirname "${BASH_SOURCE[0]}")/liens.sh"

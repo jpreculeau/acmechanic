@@ -70,6 +70,11 @@
 # DELAI_CLIENT_TORRENT=300          # attente du client torrent arrêté pour maintenance (verrou)
 # CROSS_SEED_QBIT_URL="http://utilisateur:motdepasse@127.0.0.1:8080"   # défaut : torrentClients de config.js
 # CROSS_SEED_LIENS=non              # pas de contrôle des liens physiques au démarrage de cross-seed
+# LIENS_CONFIG="$HOME/.config/liens/liens.toml"   # liens.toml : disques, dossiers « .liens » (service liens, protection du ménage)
+# LIENS_RELEASES_CONTENEUR=mon-conteneur             # active le controle des dossiers de release (vide = desactive)
+# LIENS_RELEASES_SCRIPT="$HOME/liens-releases.py"     # script python envoye a « docker exec -i <conteneur> python - » : un dossier de release par ligne
+# LIENS_RELEASES_OUTIL=releases                      # cle de [outils] attendue ; LIENS_RELEASES_UTILISATEUR=1000 ; LIENS_DELAI=60
+# LIENS_RELEASES_MONTAGES="/mnt/media=/mnt/disque"    # « chemin-conteneur=chemin-hôte » (plusieurs : séparés par « ; ») en plus des montages de docker inspect
 # ACMEFRAG_CIBLE="/chemin/vers/disque/Videos"
 # ACMEFRAG_SANTE_CIBLE="/chemin/vers/disque"  # santé SMART (défaut : ACMEFRAG_CIBLE ; "" = rien)
 # ACMEFRAG_DELAI_SANTE=120          # s
