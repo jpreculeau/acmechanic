@@ -16,6 +16,7 @@ mkdir -p "$ROOT"
 tar -C "$SOURCE" --exclude=./.git --exclude=./local.conf --exclude=./ordre.d \
 	--exclude='./services/*' -cf - . | tar -xf - -C "$ROOT" ||
 	{ echo "Copie du depot impossible dans $ROOT : tests arretes." >&2; exit 1; }
+ETAT_DEPOT="$(git -C "$SOURCE" status --porcelain 2>/dev/null)"
 
 check() {  # check "description" commande...
 	local desc="$1"; shift
@@ -31,6 +32,8 @@ export ACMECHANIC_HOME="$ROOT"
 # Jamais le /etc/acmechanic.conf de la machine : un SERVICES_EXTRA_DIRS
 # y ferait decouvrir de vrais services par les passages des tests.
 export ACMECHANIC_CONF_SYSTEME="$TMP/aucun-conf-systeme"
+# Jamais le liens.toml de la machine : les tests posent le leur (LIENS_CONFIG).
+export LIENS_CONFIG="$TMP/aucun-liens.toml"
 
 echo "isolement"
 check "copie du depot : ni local.conf, ni services, ni ordre.d" \
@@ -830,8 +833,9 @@ printf '%s\t%s\n' "$XS" "$XS" >"$XS/montages"
 
 echo "nettoyage : liens cross-seed jamais supprimes, orphelins proposes (bouchons)"
 NH="$TMP/nh"; mkdir -p "$NH/.cache/thumbnails/xseed-links/t" "$NH/logs/foo" "$NH/logs/xseed-links"
+mkdir -p "$NH/.cache/thumbnails/.liens/releases/typeB"; echo v >"$NH/.cache/thumbnails/.liens/releases/typeB/release.png"
 echo v >"$NH/.cache/thumbnails/vieille.png"; echo v >"$NH/.cache/thumbnails/xseed-links/t/lien.png"
-touch -a -d '200 days ago' "$NH/.cache/thumbnails/vieille.png" "$NH/.cache/thumbnails/xseed-links/t/lien.png"
+touch -a -d '200 days ago' "$NH/.cache/thumbnails/vieille.png" "$NH/.cache/thumbnails/xseed-links/t/lien.png" "$NH/.cache/thumbnails/.liens/releases/typeB/release.png"
 head -c 3145728 /dev/zero >"$NH/logs/foo/foo.log"; head -c 3145728 /dev/zero >"$NH/logs/xseed-links/xseed-links.log"
 ln "$XS/data/Film.A/film.mkv" "$XS/links/trackerA/l'ancien 2.mkv"   # orphelin au nom hostile
 nettoyage() {  # nettoyage [VAR=valeur...] : lance le service bouchonne, renvoie son code
@@ -844,6 +848,8 @@ nettoyage() {  # nettoyage [VAR=valeur...] : lance le service bouchonne, renvoie
 nettoyage; rc=$?
 check "nettoyage : vignette ancienne supprimee, mais jamais sous un xseed-links" \
 	eq "$rc/$(test -e "$NH/.cache/thumbnails/vieille.png" && echo reste)/$(test -e "$NH/.cache/thumbnails/xseed-links/t/lien.png" && echo gardee)" "0//gardee"
+check "nettoyage : vignette ancienne jamais supprimee sous un dossier « .liens » (dossiers d'outils comprises)" \
+	test -e "$NH/.cache/thumbnails/.liens/releases/typeB/release.png"
 check "nettoyage : journal raccourci, mais jamais sous un xseed-links" \
 	eq "$(stat -c %s "$NH/logs/foo/foo.log")/$(stat -c %s "$NH/logs/xseed-links/xseed-links.log")" "524288/3145728"
 check "nettoyage : orphelin a autre nom propose, orphelin dernier nom conserve (jamais propose)" \
@@ -873,6 +879,280 @@ nettoyage NETTOYAGE_XSEED=non; rc=$?
 check "nettoyage : NETTOYAGE_XSEED=non => ignore" eq "$rc/$(grep -c 'orphelins -- ignore : desactive' "$NH/logs/nettoyage/nettoyage.log")" "0/1"
 nettoyage CROSS_SEED_CONFIG="$XS/config/sans-liens.js"; rc=$?
 check "nettoyage : pas de linkDirs => rien a proposer, code 0" eq "$rc/$(grep -c 'rien a proposer' "$NH/logs/nettoyage/nettoyage.log")" "0/1"
+
+echo "liens physiques : liens.toml, protection, coherence (lib/liens.sh)"
+LK="$TMP/lk"; mkdir -p "$LK/bin" "$LK/d1/.liens/xseed/trackerA" "$LK/d1/.liens/releases/typeA" "$LK/d1/xseed-links" \
+	"$LK/d1/ancien-releases" "$LK/d1/divers-ancien" "$LK/d2/.liens/xseed" "$LK/d1/data"
+cat >"$LK/liens.toml" <<EOS
+# liens.toml de test
+version = 1
+[outils]
+xseed = "xseed"
+releases = "releases"
+divers = "divers-dir"
+
+[[disque]]
+nom = "D1"
+racine = "$LK/d1/.liens"
+systeme = "xfs"
+inodes_fiables = true
+
+[[disque]]
+nom = "D2"
+racine = "$LK/d2/.liens/"
+systeme = "cifs"
+inodes_fiables = false
+
+[[disque]]
+nom = "Relatif"
+racine = "d3/.liens"
+
+[anciens]
+xseed = ["$LK/d1/xseed-links", "$LK/d2/xseed-links"]
+releases = ["$LK/d1/ancien-releases"]
+divers = ["$LK/d1/divers-ancien"]
+inconnu = ["$LK/d1/ancien-hors-outils"]
+EOS
+cp "$LK/liens.toml" "$LK/liens2.toml"
+printf 'ceci [n est pas du toml\n' >"$LK/casse.toml"
+cat >"$LK/lib.sh" <<'EOS'
+SERVICE_NAME=t; source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/liens.sh"
+EOS
+check "kio_h : taille en Kio lisible (Kio, Mio, Gio)" \
+	eq "$(bash -c 'source "$1/lib.sh"; kio_h 12; kio_h 2048; kio_h 3145728' _ "$LK" | tr '\n' /)" "12 Kio/2.0 Mio/3.0 Gio/"
+mkdir -p "$LK/d1/ancien-hors-outils"
+out="$(bash -c 'source "$1/lib.sh"
+	LIENS_CONFIG="$1/liens.toml"
+	liens_charger; echo "charge=$?"
+	liens_racines | tr "\n" " "; echo
+	liens_dossiers | tr "\n" " "; echo
+	liens_dossiers_outil xseed | tr "\n" " "; echo
+	liens_dossiers_outil nexistepas | wc -l
+	liens_protege "$1/d1/.liens/xseed/trackerA/x" && echo sous-racine
+	liens_protege "$1/d1/.liens" && echo racine-elle-meme
+	liens_protege "$1/d2/xseed-links/t/x" && echo ancien-absent
+	liens_protege "$1/d1/ancien-releases/f" && echo ancien-releases
+	liens_protege "$1/d1/divers-ancien/f" && echo ancien-divers
+	liens_protege "$1/d1/data/x" || echo libre
+	liens_protege "$1/d1/.liensx/x" || echo voisin-libre
+	LIENS_CONFIG="$1/absent.toml"; liens_charger; echo "absent=$?"
+	liens_protege "/ailleurs/.liens/releases/x" && echo repli-composant
+	liens_protege "/ailleurs/xseed-links/t/x" && echo repli-xseed
+	liens_protege "/ailleurs/data/x" || echo repli-libre
+	LIENS_CONFIG="$1/casse.toml"; liens_charger; echo "casse=$?"
+	LIENS_CONFIG="$1/liens2.toml"; PATH="$1/bin"; liens_charger; echo "sans-python=$?"
+' _ "$LK" 2>&1)"
+check "liens.toml : chargement (code 0) ; racines : disques valides seulement, / final retire, racine relative ecartee" \
+	eq "$(sed -n 1,2p <<<"$out" | tr '\n' '/')" "charge=0/$LK/d1/.liens $LK/d2/.liens /"
+check "liens_dossiers : toutes les cles de [outils] (xseed, releases, divers) : <racine>/<nom> de chaque disque puis les anciens qui existent, puis les anciens d'une cle non declaree" \
+	eq "$(sed -n 3p <<<"$out")" "$LK/d1/.liens/xseed $LK/d2/.liens/xseed $LK/d1/xseed-links $LK/d1/.liens/releases $LK/d2/.liens/releases $LK/d1/ancien-releases $LK/d1/.liens/divers-dir $LK/d2/.liens/divers-dir $LK/d1/divers-ancien $LK/d1/ancien-hors-outils "
+check "liens_dossiers_outil : un seul outil ; outil inconnu = rien" \
+	eq "$(sed -n 4,5p <<<"$out" | tr '\n' '/')" "$LK/d1/.liens/xseed $LK/d2/.liens/xseed $LK/d1/xseed-links /0/"
+check "liens_protege : sous une racine, la racine elle-meme, un ancien de n'importe quelle cle (meme absent) ; libre ailleurs, y compris un voisin « .liensx »" \
+	eq "$(sed -n 6,12p <<<"$out" | tr '\n' /)" "sous-racine/racine-elle-meme/ancien-absent/ancien-releases/ancien-divers/libre/voisin-libre/"
+check "liens.toml absent : code 1, mais « .liens » et « xseed-links » restent proteges (repli sans fichier)" \
+	eq "$(sed -n 13,16p <<<"$out" | tr '\n' /)" "absent=1/repli-composant/repli-xseed/repli-libre/"
+check "liens.toml invalide : code 2 ; python3 absent : code 2" \
+	eq "$(sed -n 17,18p <<<"$out" | tr '\n' '/')" "casse=2/sans-python=2/"
+check "xseed_protege : couvre les dossiers de liens.toml, en plus de xseed-links et des linkDirs" \
+	eq "$(bash -c 'source "$1/lib.sh"; source "$ACMECHANIC_HOME/lib/xseed.sh"
+		LIENS_CONFIG="$1/liens.toml" CROSS_SEED_CONFIG="$1/absent.js"
+		xseed_protege "$1/d1/.liens/releases/typeA/x" && echo toml
+		xseed_protege "$1/d1/data/x" || echo libre' _ "$LK" | tr '\n' /)" "toml/libre/"
+
+mkdir -p "$LK/d5/vieux"
+cat >"$LK/liens3.toml" <<EOS
+[[disque]]
+nom = "N"
+racine = "$LK//d5/./y/"
+[anciens]
+xseed = ["$LK/d5//./vieux/", "$LK/d5/a/../vieux2"]
+EOS
+check "liens.toml : racines et anciens normalises au chargement (« // », « /./ », « .. », « / » final)" \
+	eq "$(bash -c 'source "$1/lib.sh"; LIENS_CONFIG="$1/liens3.toml"; liens_charger; liens_racines; printf "%s\n" "${LIENS_ANCIENS[@]}"' _ "$LK" | tr '\t\n' ' /')" "$LK/d5/y/xseed $LK/d5/vieux/xseed $LK/d5/vieux2/"
+check "liens_protege : chemin teste normalise (« // », « /./ », « .. » ne contournent pas la protection ; union avec le test sur le chemin brut) ; un voisin reste libre" \
+	eq "$(bash -c 'source "$1/lib.sh"; LIENS_CONFIG="$1/liens3.toml"
+		for c in "$1/d5//vieux/f" "$1/d5/./vieux/f" "$1/d5/y/../vieux/f" "$1/d5//y//f" "$1/d5/vieux2/x/../../vieux2/f"; do liens_protege "$c" && echo p || echo L; done
+		liens_protege "$1/d5/vieux/../autre/f" && echo p || echo L
+		liens_protege "$1/d5/vieuxx/f" && echo p || echo L
+		liens_protege "$1/d5/vieux/s/../../f" && echo p || echo L' _ "$LK" | tr '\n' ' ')" "p p p p p p L p "
+printf 'module.exports = {\n  linkDirs: ["%s/zz/lk"],\n};\n' "$LK" >"$LK/config-zz.js"
+check "xseed_protege : linkDirs et chemin compares normalises (« // », « /./ », « .. » ne contournent pas) ; un voisin reste libre" \
+	eq "$(bash -c 'source "$1/lib.sh"; source "$ACMECHANIC_HOME/lib/xseed.sh"
+		LIENS_CONFIG="$1/absent.toml" CROSS_SEED_CONFIG="$1/config-zz.js"
+		for c in "$1/zz/lk/f" "$1/zz//lk/f" "$1/zz/./lk/f" "$1/zz/x/../lk/f" "$1/zz/lk/../lkx/f" "$1/zz/lkx/f" "$1/zz/lk/s/../../f"; do xseed_protege "$c" && echo p || echo L; done' _ "$LK" | tr '\n' ' ')" "p p p p p L p "
+printf 'module.exports = {\n  linkDirs: ["/"],\n};\n' >"$LK/config-racine.js"
+check "xseed_protege : non-regression (comme origin/main) : un linkDir « / » protege tout, un « .. » sous un linkDir reste protege (prefixe brut)" \
+	eq "$(bash -c 'source "$1/lib.sh"; source "$ACMECHANIC_HOME/lib/xseed.sh"
+		LIENS_CONFIG="$1/absent.toml" CROSS_SEED_CONFIG="$1/config-racine.js"
+		xseed_protege "$1/n/x" && echo p || echo L; xseed_protege "/autre/f" && echo p || echo L' _ "$LK" | tr '\n' ' ')" "p p "
+# Contexte d'un controle : config.js, docker bouchonne (montages, lecture des
+# dossiers de release), ACL (bouchon de getfacl). Montages : <hote> <conteneur>.
+cat >"$LK/config.js" <<EOS
+module.exports = {
+  linkDirs: ["$LK/d1/.liens/xseed", "$LK/d2/.liens/xseed", "$LK/d1/xseed-links"],
+};
+EOS
+printf 'typeA\t/mnt/m/.liens/releases/typeA\ntypeB\t/mnt/n/.liens/releases/typeB\n/mnt/m/ancien-releases/typeC\n' >"$LK/releases.ok"
+printf '%s\t/mnt/m\n%s\t/mnt/n\n%s\t/config\n' "$LK/d1" "$LK/d2" "$TMP/volume" >"$LK/montages"
+printf '# script de test, lu par le conteneur bouchonne\n' >"$LK/releases.py"
+# docker : un executable (le service le lance par `timeout`, qui ignore les fonctions)
+cat >"$LK/bin/docker" <<'EOS'
+#!/bin/sh
+for a; do dernier="$a"; done
+case "$1" in
+container) [ -z "${LK_DOCKER_LOG:-}" ] || printf '%s\n' "docker $*" >>"$LK_DOCKER_LOG.inspect"
+	[ "$2" = inspect ] && [ "$dernier" = "${LK_CONTENEUR:-demo}" ] || exit 1
+	[ -z "${LK_INSPECT_LENT:-}" ] || sleep 5
+	cat "$LK_MONTAGES" ;;
+exec) printf '%s\n' "docker $*" >>"${LK_DOCKER_LOG:-/dev/null}"; sed 's/^/stdin: /' >>"${LK_DOCKER_LOG:-/dev/null}"
+	[ -z "${LK_LENT:-}" ] || sleep 5
+	[ -z "${LK_ECHEC:-}" ] || exit "$LK_ECHEC"
+	cat "$LK_RELEASES" ;;
+esac
+EOS
+chmod +x "$LK/bin/docker"
+cat >"$LK/controle.sh" <<'EOS'
+SERVICE_NAME=liens; source "$ACMECHANIC_HOME/lib/common.sh"; source "$ACMECHANIC_HOME/lib/liens.sh"
+# ACL par defaut : presentes sauf sous $LK_SANS_ACL
+getfacl() { local d="${*: -1}"; [[ "$d" == "${LK_SANS_ACL:-/aucun}"* ]] || printf 'user::rwx\ngroup::r-x\nother::r-x\n'; }
+liens_controler
+echo "echecs=$NB_ECHEC ignores=$NB_IGNORE"
+EOS
+lk() {  # lk [VAR=valeur...] : controle sur le contexte de test, journal dans $LK/log
+	: >"$LK/att"; : >"$LK/docker.log"; rm -f "$LK/docker.log.inspect"; rm -rf "$LK/log"
+	env PATH="$LK/bin:$PATH" LIENS_CONFIG="$LK/liens.toml" CROSS_SEED_CONFIG="$LK/config.js" ACMECHANIC_ATTENTION_FICHIER="$LK/att" \
+		LOG_DIR="$LK/log" LK_MONTAGES="$LK/montages" LK_RELEASES="$LK/releases.ok" LK_DOCKER_LOG="$LK/docker.log" \
+		LIENS_RELEASES_CONTENEUR=demo LIENS_RELEASES_SCRIPT="$LK/releases.py" LIENS_RELEASES_UTILISATEUR=1000 \
+		LIENS_PROPRIETAIRE_INTERDIT=nobody "$@" bash "$LK/controle.sh" 2>&1
+}
+nb_att() { awk -F '\037' 'END {print NR+0}' "$LK/att"; }
+mkdir -p "$LK/d2/xseed-links" "$LK/d1/.liens/divers-dir"
+out="$(lk)"
+check "liens_controler : configuration coherente => aucun point d'attention, aucun echec" \
+	eq "$(nb_att)/$(tail -n 1 <<<"$out")" "0/echecs=0 ignores=0"
+check "liens_controler : le script est envoye sur l'entree standard de docker exec -i -u <utilisateur> <conteneur> python -" \
+	eq "$(grep -c '^docker exec -i -u 1000 demo python -$' "$LK/docker.log")/$(grep -c '^stdin: # script de test' "$LK/docker.log")" "1/1"
+check "liens_controler : bilan des releases (conformes, anciens toleres)" \
+	grep -q 'releases : 2 conforme(s), 1 ancien(s) toleres, 0 ecart(s)' "$LK/log/liens.log"
+check "liens_controler : espace par disque et par outil au bilan, y compris un outil quelconque de [outils]" \
+	eq "$(grep -c 'liens D1 xseed : [0-9]* fichier' "$LK/log/liens.log")/$(grep -c 'liens D1 (total)' "$LK/log/liens.log")/$(grep -c 'liens D1 divers : 0 fichier' "$LK/log/liens.log")" "1/1/1"
+printf 'module.exports = {\n  linkDirs: ["%s/d1//.liens/xseed", "%s/d2/.liens/xseed/", "%s/d1/./xseed-links"],\n};\n' "$LK" "$LK" "$LK" >"$LK/config-slash.js"
+out="$(lk CROSS_SEED_CONFIG="$LK/config-slash.js")"
+check "liens_controler : linkDirs de config.js avec « // », « /./ » ou « / » final : pas de faux ecart" \
+	eq "$(nb_att)/$(tail -n 1 <<<"$out")" "0/echecs=0 ignores=0"
+out="$(lk LIENS_RELEASES_UTILISATEUR=)"
+check "liens_controler : sans utilisateur, pas de -u" \
+	eq "$(grep -c '^docker exec -i demo python -$' "$LK/docker.log")" "1"
+# Espace : un inode dont tous les noms sont dans le dossier (propre) et un lien dont les donnees sont ailleurs.
+head -c 1048576 /dev/zero >"$LK/d1/data/donnees.bin"; ln "$LK/d1/data/donnees.bin" "$LK/d1/.liens/xseed/trackerA/donnees.bin"
+head -c 2097152 /dev/zero >"$LK/d1/.liens/xseed/trackerA/seul.bin"
+ln "$LK/d1/.liens/xseed/trackerA/seul.bin" "$LK/d1/.liens/xseed/trackerA/seul-2.bin"
+lk >/dev/null
+check "liens : espace reel (inode compte une fois) et espace propre (inodes sans autre nom hors du dossier)" \
+	grep -q 'liens D1 xseed : 3 fichier(s), 3.0 Mio (dedoublonne), dont 2.0 Mio a eux seuls' "$LK/log/liens.log"
+check "liens : disque aux inodes non fiables => espace propre non calcule, dit" \
+	grep -q 'liens D2 xseed : 0 fichier(s), [0-9]* Kio (dedoublonne) ; inodes non fiables : espace propre non calcule' "$LK/log/liens.log"
+
+# Ecarts
+rm -r "$LK/d2/.liens"
+printf 'module.exports = {\n  linkDirs: ["%s/d1/.liens/xseed", "%s/ailleurs/xseed-liens"],\n};\n' "$LK" "$LK" >"$LK/config-ecart.js"
+printf 'typeA\t/mnt/m/hors-convention\ntypeC\t/mnt/inconnu/releases/typeC\ntypeB\t/mnt/n/.liens/xseed/typeB\n' >"$LK/releases.ecart"
+out="$(lk CROSS_SEED_CONFIG="$LK/config-ecart.js" LK_RELEASES="$LK/releases.ecart" LK_SANS_ACL="$LK/d1/.liens/releases")"
+check "liens_controler : linkDir attendu absent de config.js ; linkDir inconnu de liens.toml (un ancien est tolere)" \
+	eq "$(grep -c "absent des linkDirs de config.js : $LK/d2/.liens/xseed" "$LK/att")/$(grep -c "linkDir de config.js absent de liens.toml : $LK/ailleurs/xseed-liens" "$LK/att")/$(grep -c "d1/xseed-links" "$LK/att")" "1/1/0"
+check "liens_controler : racine absente, signalee" \
+	eq "$(grep -c "racine absente : $LK/d2/.liens" "$LK/att")" "1"
+check "liens_controler : dossiers de release hors de <racine>/<outil>, non traduisible, sous un autre outil : trois ecarts" \
+	eq "$(grep -c 'releases typeA = ' "$LK/att")/$(grep -c 'releases typeC = .*non traduisible' "$LK/att")/$(grep -c 'releases typeB = ' "$LK/att")" "1/1/1"
+check "liens_controler : ACL par defaut absentes signalees" \
+	eq "$(grep -c "sans ACL par defaut : $LK/d1/.liens/releases" "$LK/att")" "1"
+check "liens_controler : lecture seule : rien cree ni modifie sous les dossiers de liens" \
+	eq "$(find "$LK/d1/.liens" "$LK/d2" -newer "$LK/releases.ecart" | wc -l)" "0"
+printf 'typeA\t/mnt/m/.liens/releases/../../hors/x\n' >"$LK/releases.trav"
+out="$(lk LK_RELEASES="$LK/releases.trav")"
+check "liens_controler : « .. » ne fait pas sortir un dossier de release de <racine>/<outil> (ecart signale)" \
+	eq "$(grep -c "releases typeA = $LK/d1/hors/x : hors de" "$LK/att")/$(grep -c '0 conforme(s)' "$LK/log/liens.log")" "1/1"
+printf 'typeA\t/mnt/m/hors\033[31mrouge\007x\ntypeB\t\033[2K/mnt/m/efface\ntypeC\t\033[KRelease\n\0/mnt/m/nul\n' >"$LK/releases.ansi"
+out="$(lk LK_RELEASES="$LK/releases.ansi")"
+check "liens_controler : sortie du conteneur filtree (sequences ANSI et caracteres de controle) avant journal et points d'attention" \
+	eq "$(grep -c "$LK/d1/horsrougex" "$LK/att")/$(tr -d '\037\n' <"$LK/att" | grep -c '[[:cntrl:]]')/$(grep -c '[[:cntrl:]]' "$LK/log/liens.log")/$(grep -c "releases typeB = $LK/d1/efface : " "$LK/att")/$(grep -c 'releases typeC = Release : ' "$LK/att")/$(grep -c "releases release = $LK/d1/nul : " "$LK/att")/$(grep -c 'null byte' <<<"$out")" "1/0/0/1/1/1/0"
+# Proprietaire : le compte courant tient le role de « root » du test
+out="$(lk LIENS_PROPRIETAIRE_INTERDIT="$(id -un)" LK_SANS_ACL="")"
+check "liens_controler : dossier appartenant au compte interdit signale une seule fois par racine (pas une fois par dossier d'outil)" \
+	eq "$(grep -c "appartenant a $(id -un) sous $LK/d1/.liens (" "$LK/att")/$(grep -c "appartenant a $(id -un) sous $LK/d1/.liens/" "$LK/att")" "1/0"
+out="$(lk LIENS_PROPRIETAIRE_INTERDIT=compte-inconnu-xyz)"
+check "liens_controler : compte interdit inconnu => message, proprietaires non controles, aucun point d'attention" \
+	eq "$(grep -c 'compte compte-inconnu-xyz inconnu : proprietaires non controles' "$LK/log/liens.log")/$(grep -c 'appartenant' "$LK/att")" "1/0"
+mkdir -p "$LK/d2/.liens/xseed"
+# Controle des releases : desactive par defaut, saute si conteneur, script ou outil manque, delai
+out="$(lk LIENS_RELEASES_CONTENEUR=)"
+check "liens_controler : controle des releases desactive par defaut (conteneur vide) : message, docker jamais appele, aucun echec" \
+	eq "$(grep -c 'desactive (LIENS_RELEASES_CONTENEUR vide)' "$LK/log/liens.log")/$(wc -l <"$LK/docker.log")/$(nb_att)/$(tail -n 1 <<<"$out")" "1/0/0/echecs=0 ignores=0"
+out="$(lk LK_CONTENEUR=autre)"
+check "liens_controler : conteneur absent => controle saute avec message, aucun point d'attention, aucun echec" \
+	eq "$(grep -c "conteneur demo absent" "$LK/log/liens.log")/$(nb_att)/$(tail -n 1 <<<"$out")/$(wc -l <"$LK/docker.log")" "1/0/echecs=0 ignores=0/0"
+out="$(lk LIENS_RELEASES_SCRIPT="$LK/aucun.py")"
+check "liens_controler : script de lecture absent => controle saute avec message" \
+	eq "$(grep -c "LIENS_RELEASES_SCRIPT" "$LK/log/liens.log")/$(nb_att)/$(wc -l <"$LK/docker.log")" "1/0/0"
+out="$(lk LIENS_RELEASES_OUTIL=inconnu)"
+check "liens_controler : outil attendu non declare dans [outils] => controle saute avec message" \
+	eq "$(grep -c "outil inconnu non declare" "$LK/log/liens.log")/$(nb_att)" "1/0"
+out="$(lk LK_LENT=1 LIENS_DELAI=1)"
+check "liens_controler : docker exec trop long => message distinct (delai), aucun point d'attention, aucun echec" \
+	eq "$(grep -c 'delai depasse (1 s, LIENS_DELAI)' "$LK/log/liens.log")/$(nb_att)/$(tail -n 1 <<<"$out")" "1/0/echecs=0 ignores=0"
+out="$(lk LIENS_DELAI=abc)"
+check "liens_controler : LIENS_DELAI invalide => message, docker jamais appele, aucun echec" \
+	eq "$(grep -c 'LIENS_DELAI invalide (abc' "$LK/log/liens.log")/$(wc -l <"$LK/docker.log")/$(test -e "$LK/docker.log.inspect" && echo inspect)/$(tail -n 1 <<<"$out")" "1/0//echecs=0 ignores=0"
+out="$(lk LK_ECHEC=3)"
+check "liens_controler : docker exec en echec (code 3, pas un delai) => message dedie, aucun point d'attention, aucun echec" \
+	eq "$(grep -c 'lecture des dossiers de release impossible .*code 3' "$LK/log/liens.log")/$(grep -c 'delai depasse' "$LK/log/liens.log")/$(nb_att)/$(tail -n 1 <<<"$out")" "1/0/0/echecs=0 ignores=0"
+out="$(lk)"
+check "liens_controler : docker container inspect --format ... -- <conteneur> (conteneurs seulement), puis exec sous timeout" \
+	eq "$(grep -c '^docker container inspect --format .* -- demo$' "$LK/docker.log.inspect")/$(grep -c '^docker exec ' "$LK/docker.log")" "1/1"
+out="$(lk LK_INSPECT_LENT=1 LIENS_DELAI=1)"
+check "liens_controler : docker inspect trop long => delai signale, exec jamais lance" \
+	eq "$(grep -c 'delai depasse (1 s, LIENS_DELAI) pour interroger Docker' "$LK/log/liens.log")/$(wc -l <"$LK/docker.log")/$(nb_att)" "1/0/0"
+out="$(lk LIENS_PROPRIETAIRE_INTERDIT="$(id -un)" LK_SANS_ACL="")"
+check "liens_controler : le rappel « cross-seed tourne en root » seulement pour root" \
+	eq "$(grep -c 'cross-seed tourne en root' "$LK/att")/$(grep -c "appartenant a $(id -un) sous" "$LK/att")" "$(if [ "$(id -un)" = root ]; then grep -c 'appartenant a root sous' "$LK/att"; else echo 0; fi)/$(grep -c "appartenant a $(id -un) sous" "$LK/att")"
+# Sans liens.toml : etape ignoree, pas d'echec
+out="$(lk LIENS_CONFIG="$LK/absent.toml")"
+check "liens_controler : liens.toml absent => etape ignoree avec la raison, aucun echec" \
+	eq "$(grep -c 'configuration absente ou illisible' "$LK/log/liens.log")/$(tail -n 1 <<<"$out")" "1/echecs=0 ignores=1"
+out="$(lk LIENS_CONFIG="$LK/casse.toml")"
+check "liens_controler : liens.toml invalide => etape ignoree avec la raison, aucun echec" \
+	eq "$(grep -c 'configuration invalide' "$LK/log/liens.log")/$(tail -n 1 <<<"$out")" "1/echecs=0 ignores=1"
+# config.js illisible : controle des linkDirs saute, le reste est fait
+out="$(lk CROSS_SEED_CONFIG="$LK/pas-de-config.js")"
+check "liens_controler : config.js illisible => linkDirs non controles (message), le reste est controle" \
+	eq "$(grep -c 'config.js illisible' "$LK/log/liens.log")/$(grep -c 'liens : releases : ' "$LK/log/liens.log")" "1/1"
+
+# LIENS_RELEASES_MONTAGES : separateur « ; » ou saut de ligne, chemins avec espace et « * » jamais developpes
+mkdir -p "$LK/glob"; touch "$LK/glob/aa" "$LK/glob/bb"
+out="$(cd "$LK/glob" && LIENS_RELEASES_MONTAGES="$(printf '%s\n%s' '/mnt/a b*=/h/x y*;/mnt/c=/h/c' '/mnt/d=/h/d')" bash -c 'source "$1/lib.sh"
+	_liens_montages_extra
+	printf "%s|" "${_LIENS_MONT_DST[@]}"; echo; printf "%s|" "${_LIENS_MONT_SRC[@]}"; echo
+	_liens_vers_hote "/mnt/a b*/typeA/f"' _ "$LK" 2>&1)"
+check "LIENS_RELEASES_MONTAGES : separateur « ; » ou saut de ligne ; espace et « * » conserves, sans developpement de chemin" \
+	eq "$(tr '\n' '#' <<<"$out")" "/mnt/a b*|/mnt/c|/mnt/d|#/h/x y*|/h/c|/h/d|#/h/x y*/typeA/f#"
+out="$(LIENS_RELEASES_MONTAGES='/mnt/e/=/h/e/' bash -c 'source "$1/lib.sh"
+	_liens_montages_extra
+	printf "%s|" "${_LIENS_MONT_DST[@]}"; echo; _liens_vers_hote "/mnt/e/typeA/f"' _ "$LK" 2>&1)"
+check "LIENS_RELEASES_MONTAGES : « / » final retire (pas de faux ecart)" eq "$(tr '\n' '#' <<<"$out")" "/mnt/e|#/h/e/typeA/f#"
+out="$(LIENS_RELEASES_MONTAGES='/=/h;/c//=/e' bash -c 'source "$1/lib.sh"
+	_liens_montages_extra
+	printf "%s|" "${_LIENS_MONT_DST[@]}"; echo; _liens_vers_hote "/x/f"; _liens_vers_hote "/c/typeA/f"' _ "$LK" 2>&1)"
+check "LIENS_RELEASES_MONTAGES : montage « / » et « // » final (normalises, plus long prefixe)" eq "$(tr '\n' '#' <<<"$out")" "/|/c|#/h/x/f#/e/typeA/f#"
+
+# Service de la bibliotheque
+check "service liens : script de la bibliotheque, installe par lien" test -x "$ROOT/bibliotheque/liens/liens.sh"
+mkdir -p "$LK/svc/liens"
+out="$(env LIENS_CONFIG="$LK/liens.toml" CROSS_SEED_CONFIG="$LK/config.js" ACMECHANIC_ATTENTION_FICHIER="$LK/att" LOG_DIR="$LK/svc/liens" \
+	PATH="$LK/bin:$PATH" LK_MONTAGES="$LK/montages" LK_DOCKER_LOG="$LK/svc/docker.log" LIENS_RELEASES_CONTENEUR=inconnu LIENS_RELEASES_SCRIPT="$LK/releases.py" \
+	"$ROOT/bibliotheque/liens/liens.sh" 2>&1)"; rc=$?
+check "service liens : passage complet sans Docker reel ni qBittorrent, code 0, conteneur absent signale" \
+	eq "$rc/$(grep -c 'conteneur inconnu absent' "$LK/svc/liens/liens.log")" "0/1"
 
 echo "flatpak : coupure et relance controlee (bouchons)"
 # Faux flatpak/systemctl/systemd-run : chaque appel est note dans $FK/journal.
@@ -2004,6 +2284,9 @@ wait
 check "restore.sh : attente du verrou annoncee a l'ecran" grep -q 'En attente du verrou' "$R/ecran"
 check "restore.sh : redemarrage une fois le prune fini" \
 	grep -qE '^compose .* up -d appli \[partage\]$' "$R/docker.log"
+
+check "tests : le depot n'est pas salie (aucun .inspect, git status inchange)" \
+	eq "$(test -e "$SOURCE/.inspect" && echo parasite)/$(git -C "$SOURCE" status --porcelain 2>/dev/null)" "/$ETAT_DEPOT"
 
 echo
 echo "Resultat : $PASS ok, $FAIL echec(s)"

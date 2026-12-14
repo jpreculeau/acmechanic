@@ -8,7 +8,9 @@
 #   Paquets  cache APT / Nala (sudo)
 #   Journaux d'Acmechanic plus gros que NETTOYAGE_LOG_MO (garde la fin)
 #   Vignettes ~/.cache/thumbnails plus vieilles que NETTOYAGE_VIGNETTES_JOURS
-#   Liens cross-seed (xseed-links) : JAMAIS supprimes par une regle d'ici.
+#   Liens physiques (linkDirs de cross-seed, xseed-links, dossiers « .liens » et
+#            anciens dossiers de liens.toml : lib/liens.sh) : JAMAIS supprimes par
+#            une regle d'ici.
 #            Seule exception, en PROPOSITION (point d'attention, jamais
 #            automatique) : un lien dont le torrent n'existe plus dans
 #            qBittorrent ET dont l'inode a encore un autre nom (st_nlink > 1) ;
@@ -43,7 +45,7 @@ source "${ACMECHANIC_HOME}/lib/xseed.sh"
 titre "NETTOYAGE"
 
 # supprimer_fichiers : lit des chemins separes par NUL et supprime chaque
-# fichier, sauf dans un dossier de liens de cross-seed (xseed_protege) :
+# fichier, sauf dans un dossier de liens (xseed_protege) :
 # le filet commun a toute regle de menage qui retire des fichiers.
 supprimer_fichiers() {
 	local f n=0 gardes=0
@@ -52,7 +54,7 @@ supprimer_fichiers() {
 		rm -f -- "$f" && n=$((n + 1))
 	done
 	local msg="$n fichier(s) supprime(s)"
-	[ "$gardes" -gt 0 ] && msg+=", $gardes garde(s) (liens cross-seed)"
+	[ "$gardes" -gt 0 ] && msg+=", $gardes garde(s) (dossiers de liens)"
 	log "$msg."
 }
 

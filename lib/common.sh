@@ -349,10 +349,10 @@ espace_reel() {
 	return 0   # un dossier illisible ne fait pas echouer la mesure (pipefail)
 }
 # espace_reel_h <chemin...> : le meme, lisible (Kio, Mio, Gio, Tio).
-espace_reel_h() {
-	local kio
-	kio="$(espace_reel "$@")"
-	awk -v k="$kio" 'BEGIN {
+espace_reel_h() { kio_h "$(espace_reel "$@")"; }
+# kio_h <Kio> : une taille en Kio, lisible (Kio, Mio, Gio, Tio).
+kio_h() {
+	awk -v k="$1" 'BEGIN {
 		split("Kio Mio Gio Tio", u, " "); i = 1
 		while (k >= 1024 && i < 4) { k /= 1024; i++ }
 		fmt = (i == 1) ? "%d %s\n" : "%.1f %s\n"
